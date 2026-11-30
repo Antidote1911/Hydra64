@@ -21,6 +21,15 @@ Marked "Hydra64" in the code.
   an error as soon as at least one move has been read (ChessBase reads these games up to their last
   move).
 
+- `src/decode.rs`, `mode`, `run` and `simple`; `src/pieces.rs`, `scan`: **encoding modes 1, 2, 3,
+  6, 7 and 11** (30 November 2026). A mode reads by its bits: bit 0 = simple encoder (two bytes per
+  move), bit 1 = reverse order, bit 2 = modifier applied after the table; 10 and 11 are modes 4 and
+  6 for Chess960. In reverse order the pieces are numbered from `h8` down to `a1`, and the simple
+  encoder writes the destination square before the origin. Modes 8 and 9 (losing chess) stay
+  refused. A test at the end of `decode.rs` checks that every mode reads the same game as mode 0;
+  no real game in modes 2, 3, 6, 7 or 11 was at hand, and game no. 3079409 of the Mega Database
+  2025 (mode 1) remains to be read again.
+
 ## Updating to a new version
 
 Copy `src/` of the new version again, carry these modifications over, update the version in

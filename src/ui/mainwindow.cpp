@@ -2135,8 +2135,8 @@ int MainWindow::showChessBaseTexts(bool show)
     const QString path = m_games->model() ? m_games->model()->filePath() : QString();
     QList<CbText> texts;
     QString error;
-    if (!path.endsWith(QLatin1String(".cbh"), Qt::CaseInsensitive)) {
-        statusBar()->showMessage(tr("Les textes se lisent dans une base ChessBase (.cbh) ouverte ; à la conversion, ils sont gardés parmi les parties"), 9000);
+    if (!ChessBaseSource::isDatabasePath(path)) {
+        statusBar()->showMessage(tr("Les textes se lisent dans une base ChessBase (.cbh, .2cbh) ouverte ; à la conversion, ils sont gardés parmi les parties"), 9000);
         return -1;
     }
     if (!cbtexts::read(path, cbtexts::interfaceLanguage(), texts, &error) || texts.isEmpty()) {
@@ -2151,6 +2151,9 @@ int MainWindow::showChessBaseTexts(bool show)
     auto* list = new QListWidget;
     auto* view = new QTextBrowser;
     view->setOpenLinks(false); // the links target ChessBase games or files
+    // The pictures of a text are in the "<database>.html" folder next to the database, and the
+    // pages name them from the database's folder (src="World-ch.html/Mega_e.png").
+    view->setSearchPaths({QFileInfo(path).absolutePath()});
     for (const CbText& t : texts) list->addItem(t.title.isEmpty() ? tr("Texte n° %1").arg(t.record) : t.title);
     connect(list, &QListWidget::currentRowChanged, view, [view, texts](int row) {
         if (row >= 0 && row < texts.size()) view->setHtml(texts[row].html);

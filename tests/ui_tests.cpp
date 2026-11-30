@@ -2777,6 +2777,26 @@ int main(int argc, char** argv)
                               && without.contains(QStringLiteral("une idée")) && kept,
                           "notation : notes des moteurs masquées par le bouton, gardées dans la partie et le PGN");
                 }
+                // Notation: the ChessBase annotations kept as commands are shown (critical position, web link,
+                // variation colour), the others stay hidden, and all of them stay in the game
+                {
+                    chess::Game marked;
+                    const std::string text = "1. e4 {[%crit middlegame][%cbraw 1a 0102] plan} e5 {[%weblink \"https://example.org/page\" \"la source\"]} "
+                                             "2. Nf3 (2. Bc4 {[%varcolor #800080 L]}) *";
+                    chess::pgn::parseGame(text, marked);
+                    sa->loadGame(std::move(marked));
+                    auto* notation = w4.findChild<NotationView*>();
+                    QApplication::processEvents();
+                    const QString shown = notation ? notation->toPlainText() : QString(), html = notation ? notation->toHtml() : QString();
+                    std::string saved = chess::pgn::writeGame(sa->game());
+                    std::replace(saved.begin(), saved.end(), '\n', ' '); // the writer wraps long lines
+                    check(shown.contains(QStringLiteral("position critique (milieu de partie)")) && shown.contains(QStringLiteral("plan")) && shown.contains(QStringLiteral("la source"))
+                              && html.contains(QStringLiteral("https://example.org/page")) && html.contains(QStringLiteral("#800080"), Qt::CaseInsensitive)
+                              && !shown.contains(QStringLiteral("cbraw")) && !shown.contains(QStringLiteral("[%"))
+                              && saved.find("[%crit middlegame]") != std::string::npos && saved.find("[%cbraw 1a 0102]") != std::string::npos
+                              && saved.find("[%weblink \"https://example.org/page\" \"la source\"]") != std::string::npos && saved.find("[%varcolor #800080 L]") != std::string::npos,
+                          qPrintable(QStringLiteral("notation : position critique, lien web et couleur de variante affichés, commandes gardées (« %1 »)").arg(QString(shown).replace('\n', '|').left(160) + QStringLiteral(" / ") + QString::fromStdString(saved).right(170))));
+                }
                 // Notation: the pre-move comment is displayed in front of its move (inside the variation for the
                 // first move of a variation), can be edited and undone
                 {

@@ -299,6 +299,11 @@ static void testPgnRobustness()
     check(pgn::elapsedSeconds("[%emt 0:02:10] bien") == 130 && pgn::elapsedSeconds("x [%emt 1:00:05]") == 3605 && pgn::elapsedSeconds("[%emt 0:12]") == 12
               && pgn::elapsedSeconds("[%emt 7]") == 7 && pgn::elapsedSeconds("[%clk 0:05:00]") == -1 && pgn::elapsedSeconds("[%emt ?]") == -1,
           "PGN : temps passé sur le coup lu de [%emt]");
+    check(pgn::commandArgument("x [%crit middlegame] y", "crit") == "middlegame" && pgn::commandArgument("[%critical 1][%crit\nendgame ]", "crit") == "endgame"
+              && pgn::commandArgument("[%weblink \"https://a.b/c\" \"voir\"]", "weblink") == "\"https://a.b/c\" \"voir\"" && pgn::commandArgument("[%varcolor #800080 M] z", "varcolor") == "#800080 M"
+              && pgn::commandArgument("rien", "crit").empty() && pgn::commandArgument("[%crit", "crit").empty()
+              && pgn::withoutCommands("[%crit opening][%cbraw 1a 0102] idée [%vst 12]") == "idée",
+          "PGN : annotations ChessBase gardées en commandes (argument lu, texte affiché sans elles)");
     // "With comments" search in a PGN: a text to read is needed, not just commands
     {
         using hy64db::hasTextComment;

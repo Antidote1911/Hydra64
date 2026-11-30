@@ -59,6 +59,7 @@ dbg_macro = "warn"
 todo = "warn"
 
 [lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(cbvault_fixtures)'] }
 missing_docs = "warn"
 rust_2018_idioms = "warn"
 unsafe_code = "warn"

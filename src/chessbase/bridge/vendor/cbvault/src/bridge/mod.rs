@@ -48,7 +48,9 @@ mod walk;
 mod alloc;
 #[cfg(test)]
 mod real;
-#[cfg(test)]
+// Hydra64 : ces tests ont besoin de la crate `cbvault_fixtures`, qui n'est pas publiée. Ils sont
+// mis de côté (cfg `cbvault_fixtures`) pour que les autres tests de la crate se compilent et tournent.
+#[cfg(all(test, cbvault_fixtures))]
 mod tests;
 
 pub use convert::{ConvertStats, DEFAULT_BATCH, convert_parallel, for_each_game, for_each_range};
@@ -1169,6 +1171,17 @@ impl Database {
                 String::from_utf8(out).map_err(|e| Error::corrupt(self.base(), u64::from(id), e.to_string()))
             }
         }
+    }
+
+    /// Hydra64 : contenu de l'enregistrement de texte placé à `offset` du `.2cbg` (marque
+    /// `00 10`) ; une erreur si ce qui s'y trouve n'est pas un texte.
+    pub fn text_content(&self, offset: u64) -> Result<Vec<u8>> {
+        let record = self.moves_segment()?.record_at(offset)?;
+        let record = record.record();
+        if record.tag() != 0x1000 {
+            return Err(Error::corrupt(&self.members.moves, offset, format!("record tagged {:#06x} is not a text", record.tag())));
+        }
+        Ok(record.content().to_vec())
     }
 
     /// Hydra64: game `id` for a converter. A game with neither variations nor annotations

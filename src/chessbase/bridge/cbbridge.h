@@ -45,6 +45,15 @@ int cbb_header(CbbDb* db, uint32_t row, CbbHeader* out);
  * cbb_free_string; NULL on failure. */
 char* cbb_extra_tags(const CbbDb* db, uint32_t row);
 
+/* Texts of a .2cbh database (introductions, lessons, tournament reports stored among the games),
+ * in the language `language` (0 English, 1 German, 2 French, 3 Spanish, 4 Italian, 5 Dutch,
+ * 6 Portuguese) when written, else in English, else in the longest version. One record per text,
+ * each ended by the byte 0x1E, its seven fields separated by the byte 0x1F: record number in the
+ * database, number of non-deleted games placed before it, title, HTML, author, title of the
+ * source, title of the tournament (the last three empty when the text has none). To be freed with
+ * cbb_free_string; NULL for a .cbh database (read by cbtexts.cpp) or on failure. */
+char* cbb_texts(const CbbDb* db, int language);
+
 /* Full game (headers, moves, variations, comments) as PGN; to be freed with
  * cbb_free_string. NULL on failure. */
 char* cbb_game_pgn(const CbbDb* db, uint32_t row, char* err, size_t errlen);

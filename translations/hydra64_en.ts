@@ -4504,8 +4504,8 @@ Time per move (seconds):</translation>
         <translation>No move to guess: the displayed game is empty</translation>
     </message>
     <message>
-        <source>Les textes se lisent dans une base ChessBase (.cbh) ouverte ; à la conversion, ils sont gardés parmi les parties</source>
-        <translation>Texts are read from an open ChessBase database (.cbh); when converting, they are kept among the games</translation>
+        <source>Les textes se lisent dans une base ChessBase (.cbh, .2cbh) ouverte ; à la conversion, ils sont gardés parmi les parties</source>
+        <translation>Texts are read from an open ChessBase database (.cbh, .2cbh); when converting, they are kept among the games</translation>
     </message>
     <message>
         <source>Cette base ne contient aucun texte</source>
@@ -5789,6 +5789,34 @@ Hydra64 restarts immediately.</translation>
     <message>
         <source>livre</source>
         <translation>book</translation>
+    </message>
+    <message>
+        <source>ouverture</source>
+        <translation>opening</translation>
+    </message>
+    <message>
+        <source>milieu de partie</source>
+        <translation>middlegame</translation>
+    </message>
+    <message>
+        <source>finale</source>
+        <translation>endgame</translation>
+    </message>
+    <message>
+        <source>Position critique marquée dans ChessBase</source>
+        <translation>Critical position marked in ChessBase</translation>
+    </message>
+    <message>
+        <source>position critique</source>
+        <translation>critical position</translation>
+    </message>
+    <message>
+        <source>position critique (%1)</source>
+        <translation>critical position (%1)</translation>
+    </message>
+    <message>
+        <source>Couleur donnée à cette variante dans ChessBase</source>
+        <translation>Colour given to this variation in ChessBase</translation>
     </message>
     <message>
         <source>Temps passé sur ce coup</source>

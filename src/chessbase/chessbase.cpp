@@ -434,7 +434,7 @@ bool ChessBaseGameSource::open(const QString& path, QString* error)
     m_count = uint64_t(m_source.total());
     m_texts.clear();
     m_textAt.clear();
-    if (path.endsWith(QLatin1String(".cbh"), Qt::CaseInsensitive) && cbtexts::read(path, cbtexts::interfaceLanguage(), m_texts)) {
+    if (ChessBaseSource::isDatabasePath(path) && cbtexts::read(path, cbtexts::interfaceLanguage(), m_texts)) {
         // A text with nothing to read, or placed beyond the games known to the reader, is left aside
         QList<CbText> kept;
         for (CbText& t : m_texts)
@@ -460,6 +460,10 @@ void ChessBaseGameSource::textAsGame(const CbText& text, chess::Game& game)
     game.setHeader("Black", "");
     game.setHeader("Event", "Texte");
     game.setHeader("Result", "*");
+    // What the text is attached to, when it says so
+    if (!text.author.isEmpty()) game.setHeader("Annotator", text.author.toStdString());
+    if (!text.source.isEmpty()) game.setHeader("SourceTitle", text.source.toStdString());
+    if (!text.event.isEmpty()) game.setHeader("TextEvent", text.event.toStdString());
     game.root()->comment = text.plain().toStdString();
 }
 

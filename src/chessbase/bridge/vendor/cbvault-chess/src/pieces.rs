@@ -123,10 +123,13 @@ impl Pieces {
 
     /// The lists of `board`, in the order a scan by ChessBase square finds
     /// the pieces.
-    pub(crate) fn scan(board: &Board) -> Result<Self> {
+    ///
+    /// Hydra64 : `reverse` numérote dans l'autre sens, de `h8` vers `a1` (modes à ordre inversé).
+    pub(crate) fn scan(board: &Board, reverse: bool) -> Result<Self> {
         let mut p = Pieces { kinds: Default::default(), pawns: [[None; 8]; 2] };
         let mut next_pawn = [0usize; 2];
         for cb in 0..64u8 {
+            let cb = if reverse { 63 - cb } else { cb };
             let Some(piece) = board.piece_at(Square(from_cb_square(cb))) else { continue };
             let side = piece.color.index();
             if piece.role == Role::Pawn {
@@ -230,7 +233,7 @@ mod tests {
     #[test]
     fn a_scan_numbers_the_pieces_of_the_start_position() {
         let board = Board::startpos();
-        let pieces = Pieces::scan(&board).unwrap();
+        let pieces = Pieces::scan(&board, false).unwrap();
         let white = Color::White.index();
         // White's rooks a1 and h1 are numbers 1 and 2, in scan order.
         assert_eq!(pieces.kinds[white][1].get(0), Some(0), "a1");
@@ -241,7 +244,7 @@ mod tests {
     #[test]
     fn startpos_pieces_matches_scan() {
         let board = Board::startpos();
-        let scanned = Pieces::scan(&board).unwrap();
+        let scanned = Pieces::scan(&board, false).unwrap();
         let standard = Pieces::standard();
         assert_eq!(scanned.pawns, standard.pawns);
         for c in 0..2 {
@@ -255,7 +258,7 @@ mod tests {
     #[test]
     fn moves_relocate_and_captures_shift_the_lists() {
         let mut board = Board::startpos();
-        let mut pieces = Pieces::scan(&board).unwrap();
+        let mut pieces = Pieces::scan(&board, false).unwrap();
         // 1. e4 a6 2. Bxa6: the bishop leaves f1 for a6 and the a6 pawn is gone.
         for alg in ["e2e4", "a7a6", "f1a6"] {
             let mv = Move::new(Square::from_alg(&alg[0..2]).unwrap(), Square::from_alg(&alg[2..4]).unwrap(), None);

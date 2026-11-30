@@ -8,6 +8,13 @@ import sys
 import xml.etree.ElementTree as ET
 
 EN = {
+    'ouverture': 'opening',
+    'milieu de partie': 'middlegame',
+    'finale': 'endgame',
+    'Position critique marquée dans ChessBase': 'Critical position marked in ChessBase',
+    'position critique': 'critical position',
+    'position critique (%1)': 'critical position (%1)',
+    'Couleur donnée à cette variante dans ChessBase': 'Colour given to this variation in ChessBase',
     'Composants tiers et leurs licences': 'Third-party components and their licences',
     "Jouez sur l'échiquier le coup de remplacement ; la suite est gardée tant qu'elle reste légale (aller ailleurs : abandon)": 'Play the replacement move on the board; what follows is kept as long as it stays legal (going elsewhere: given up)',
     "Jouez sur l'échiquier le coup de remplacement ; la suite sera supprimée (aller ailleurs : abandon)": 'Play the replacement move on the board; what follows will be deleted (going elsewhere: given up)',
@@ -352,7 +359,7 @@ EN = {
     "Énoncé de la question (facultatif) : ce coup sera à trouver pendant l'entraînement.": 'Question text (optional): this move will have to be found during training.',
     "S'entraîner sur les questions de la partie…": "Train on the game's questions…",
     'Textes de la base ChessBase…': 'Texts of the ChessBase database…',
-    'Les textes se lisent dans une base ChessBase (.cbh) ouverte ; à la conversion, ils sont gardés parmi les parties': 'Texts are read from an open ChessBase database (.cbh); when converting, they are kept among the games',
+    'Les textes se lisent dans une base ChessBase (.cbh, .2cbh) ouverte ; à la conversion, ils sont gardés parmi les parties': 'Texts are read from an open ChessBase database (.cbh, .2cbh); when converting, they are kept among the games',
     'Cette base ne contient aucun texte': 'This database contains no text',
     'Textes de « %1 »': 'Texts of "%1"',
     'Texte n° %1': 'Text no. %1',

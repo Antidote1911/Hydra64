@@ -6,9 +6,16 @@
 #include <QRegularExpression>
 #include <QStringDecoder>
 
+#include <algorithm>
 #include <cstring>
 
+#ifdef HYDRA64_CHESSBASE
+#include "chessbase/bridge/cbbridge.h"
+#endif
+
 namespace {
+
+bool isTwoCbh(const QString& path) { return path.endsWith(QLatin1String(".2cbh"), Qt::CaseInsensitive); }
 
 quint32 be32(const uchar* p) { return quint32(p[0]) << 24 | quint32(p[1]) << 16 | quint32(p[2]) << 8 | p[3]; }
 quint16 le16(const uchar* p) { return quint16(p[0] | p[1] << 8); }
@@ -73,13 +80,50 @@ struct Version {
     QByteArray bytes;
 };
 
+// Old text: the byte 04 marks the place of a link, and the block that follows the text holds, for
+// a link to a game, its position in the text (u16, counted from 1), the mark `76 00`, the quoted
+// game (u16 size, then that many bytes whose bytes 1–2 repeat the size) and its label (u16 length,
+// then the text: "Leko,P - Kramnik,V  0-1"). Each such marker is replaced by its label. The other
+// kinds of link (tables, positions) keep their marker, removed later.
+// Layout worked out on 30 November 2026 on a database whose ChessBase conversion to .2cbh shows
+// the same labels in the same places.
+QByteArray withLinkLabels(QByteArray text, const QByteArray& block)
+{
+    const uchar* f = reinterpret_cast<const uchar*>(block.constData());
+    const qsizetype n = block.size();
+    QList<std::pair<qsizetype, QByteArray>> labels;
+    for (qsizetype i = 0; i + 9 <= n;) {
+        if (f[i + 2] == 0x76 && f[i + 3] == 0) {
+            const qsizetype size = le16(f + i + 4);
+            if (size >= 8 && i + 6 + size + 2 <= n && f[i + 6] == 0 && le16(f + i + 7) == size) {
+                const qsizetype at = i + 6 + size, len = le16(f + at);
+                if (at + 2 + len <= n) {
+                    labels.append({qsizetype(le16(f + i)) - 1, block.mid(at + 2, len)});
+                    i = at + 2 + len;
+                    continue;
+                }
+            }
+        }
+        ++i;
+    }
+    // From the end, so that the positions of the earlier markers stay right
+    std::sort(labels.begin(), labels.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (const auto& [at, label] : labels)
+        if (at >= 0 && at < text.size() && text[at] == '\x04') text.replace(at, 1, label.simplified());
+    return text;
+}
+
 // A text record of the .cbg: titles per language, then texts per language.
 bool parseRecord(const QByteArray& b, int language, bool& legacy, QString& title, QByteArray& body)
 {
     const uchar* d = reinterpret_cast<const uchar*>(b.constData());
     const qsizetype n = b.size();
     if (n < 11) return false;
-    legacy = le16(d + 4) < 3;
+    // Version 1: plain text with 16-bit lengths; version 2: plain text with 32-bit lengths;
+    // version 3: HTML with 32-bit lengths.
+    const int version = le16(d + 4);
+    legacy = version < 3;
+    const bool wide = version >= 2;
     const int titles = le16(d + 6);
     qsizetype p = 8;
     QList<Version> names, texts;
@@ -95,18 +139,21 @@ bool parseRecord(const QByteArray& b, int language, bool& legacy, QString& title
     const int count = le16(d + p + 1); // (the preceding byte is 0 or 1; meaning unknown)
     p += 3;
     for (int k = 0; k < count; ++k) {
-        if (p + (legacy ? 4 : 6) > n) return false;
+        if (p + (wide ? 6 : 4) > n) return false;
         const int lang = le16(d + p);
-        const qsizetype len = legacy ? le16(d + p + 2) : qsizetype(le32(d + p + 2));
-        p += legacy ? 4 : 6;
+        const qsizetype len = wide ? qsizetype(le32(d + p + 2)) : le16(d + p + 2);
+        p += wide ? 6 : 4;
         if (len < 0 || p + len > n) return false;
-        texts.append({lang, b.mid(p, len)});
+        const QByteArray text = b.mid(p, len);
         p += len;
-        // Rest ignored: formatting and links of old texts, links of HTML texts
-        if (p + (legacy ? 2 : 4) > n) return false;
-        const qsizetype extra = legacy ? le16(d + p) : qsizetype(le32(d + p));
-        p += (legacy ? 2 : 4) + extra;
-        if (p > n) return false;
+        // What follows the text: formatting and links of an old text (only the labels of the
+        // links to games are read), four bytes of an HTML text
+        if (p + (wide ? 4 : 2) > n) return false;
+        const qsizetype extra = wide ? qsizetype(le32(d + p)) : le16(d + p);
+        p += wide ? 4 : 2;
+        if (extra < 0 || p + extra > n) return false;
+        texts.append({lang, legacy ? withLinkLabels(text, b.mid(p, extra)) : text});
+        p += extra;
     }
     auto pick = [&](const QList<Version>& list, bool html) {
         auto empty = [&](const QByteArray& bytes) {
@@ -149,6 +196,7 @@ int interfaceLanguage()
     case QLocale::Spanish: return Spanish;
     case QLocale::Italian: return Italian;
     case QLocale::Dutch: return Dutch;
+    case QLocale::Portuguese: return Portuguese;
     default: return English;
     }
 }
@@ -159,6 +207,12 @@ int count(const QString& cbhPath)
     if (!h.open(QIODevice::ReadOnly)) return 0;
     const QByteArray index = h.readAll();
     int texts = 0;
+    if (isTwoCbh(cbhPath)) {
+        // .2cbh: 192-byte header, then 192-byte records; byte 2 = 1 (game or text), bit 1 of byte 0 = text
+        for (qsizetype at = 192; at + 192 <= index.size(); at += 192)
+            if ((uchar(index[at]) & 0x83) == 0x03 && uchar(index[at + 2]) == 1) ++texts;
+        return texts;
+    }
     for (qsizetype at = HeaderSize; at + HeaderSize <= index.size(); at += HeaderSize) {
         const uchar flags = uchar(index[at]);
         if ((flags & 0x83) == 0x03) ++texts; // record, text, not deleted
@@ -169,6 +223,37 @@ int count(const QString& cbhPath)
 bool read(const QString& cbhPath, int language, QList<CbText>& out, QString* error)
 {
     out.clear();
+    if (isTwoCbh(cbhPath)) {
+#ifdef HYDRA64_CHESSBASE
+        // ChessBase 17/18 database: the texts are read by the Rust bridge
+        char err[512] = {0};
+        CbbDb* db = cbb_open(cbhPath.toUtf8().constData(), err, sizeof err);
+        if (!db) {
+            if (error) *error = QString::fromUtf8(err);
+            return false;
+        }
+        char* all = cbb_texts(db, language);
+        const QString packed = QString::fromUtf8(all ? all : "");
+        cbb_free_string(all);
+        cbb_close(db);
+        for (const QString& one : packed.split(QChar(0x1E), Qt::SkipEmptyParts)) {
+            const QStringList f = one.split(QChar(0x1F));
+            if (f.size() != 7) continue;
+            CbText text;
+            text.record = f[0].toUInt();
+            text.gamesBefore = f[1].toUInt();
+            text.title = f[2];
+            text.html = f[3];
+            text.author = f[4];
+            text.source = f[5];
+            text.event = f[6];
+            out.append(std::move(text));
+        }
+        return true;
+#else
+        return false;
+#endif
+    }
     QFile h(cbhPath);
     const QFileInfo info(cbhPath);
     QFile g(info.absolutePath() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral(".cbg"));
@@ -177,6 +262,25 @@ bool read(const QString& cbhPath, int language, QList<CbText>& out, QString* err
         return false;
     }
     const QByteArray index = h.readAll();
+    // Author, source and tournament of a text: numbers at bytes 13, 10 and 7 of its header (u24),
+    // names at the start of the records of the .cbc (45 bytes), .cbs (25) and .cbt (40). An entity
+    // file: data size at byte 12 and size of the header's extension at byte 24, then records of
+    // 9 tree bytes and the data.
+    const QString stem = info.absolutePath() + QLatin1Char('/') + info.completeBaseName();
+    auto entityName = [&](const char* extension, int width) {
+        QFile file(stem + QLatin1String(extension));
+        const QByteArray all = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        return [all, width](quint32 id) -> QString {
+            if (all.size() < 28) return {};
+            const uchar* e = reinterpret_cast<const uchar*>(all.constData());
+            const qsizetype data = le32(e + 12), at = 28 + qsizetype(le32(e + 24)) + qsizetype(id) * (9 + data) + 9;
+            if (data < width || at + width > all.size()) return {};
+            const QByteArray field = all.mid(at, width);
+            return decode(field.left(field.indexOf('\0') < 0 ? width : field.indexOf('\0'))).trimmed();
+        };
+    };
+    const auto authorName = entityName(".cbc", 45), sourceName = entityName(".cbs", 25), eventName = entityName(".cbt", 40);
+    auto u24 = [](const uchar* p) { return quint32(p[0]) << 16 | quint32(p[1]) << 8 | p[2]; };
     quint32 games = 0, record = 0;
     for (qsizetype at = HeaderSize; at + HeaderSize <= index.size(); at += HeaderSize) {
         ++record;
@@ -200,6 +304,9 @@ bool read(const QString& cbhPath, int language, QList<CbText>& out, QString* err
         text.record = record;
         text.gamesBefore = games;
         text.html = legacy ? legacyToHtml(body) : decode(body);
+        text.event = eventName(u24(r + 7));
+        text.source = sourceName(u24(r + 10));
+        text.author = authorName(u24(r + 13));
         out.append(std::move(text));
     }
     return true;
@@ -211,6 +318,9 @@ QString htmlToPlain(const QString& html)
     static const QRegularExpression blocks(QStringLiteral("<(head|style|script)\\b.*?</\\1\\s*>"), QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
     static const QRegularExpression comments(QStringLiteral("<!--.*?-->"), QRegularExpression::DotMatchesEverythingOption);
     static const QRegularExpression breaks(QStringLiteral("<(br|/p|/div|/h[1-6]|/li|/tr|/table)\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    // A tag ends at the first ">" outside its quoted attributes: ChessBase's links carry search
+    // masks with ">" inside (href="javascript:CBLink(tag_search_mask,##T… Y!>…)").
+    static const QRegularExpression quotedTags(QStringLiteral("<[A-Za-z/!](?:[^>\"']|\"[^\"]*\"|'[^']*')*>"));
     static const QRegularExpression tags(QStringLiteral("<[^>]*>"));
     static const QRegularExpression spaces(QStringLiteral("[ \\t\\r\\n\\x{00A0}]+"));
     static const QRegularExpression entity(QStringLiteral("&(#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);"));
@@ -218,6 +328,7 @@ QString htmlToPlain(const QString& html)
     s.remove(comments);
     s.replace(spaces, QStringLiteral(" ")); // in HTML, a line break is just a space
     s.replace(breaks, QStringLiteral("\n"));
+    s.remove(quotedTags);
     s.remove(tags);
     QString out;
     out.reserve(s.size());

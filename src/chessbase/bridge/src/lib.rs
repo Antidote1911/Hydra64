@@ -35,7 +35,9 @@ pub struct CbbDb {
     /// Path of the database without extension; its entity files (.cbt, .cbs, .cbe, .cbc) and its
     /// extended headers (.cbj: file, record size, count), opened on demand.
     stem: std::path::PathBuf,
-    entity_files: [OnceLock<Option<EntityFile>>; 4],
+    entity_files: [OnceLock<Option<EntityFile>>; 5],
+    /// Compléments des tournois d'une base classique (.cbtt), lus à la demande.
+    tournament_extras: OnceLock<Option<Vec<u8>>>,
     extended: OnceLock<Option<(std::fs::File, u64, u32)>>,
 }
 
@@ -98,13 +100,20 @@ fn date_text(raw: u32) -> String {
 
 impl CbbDb {
     fn entities(&self, slot: usize) -> Option<&EntityFile> {
-        const EXTENSIONS: [&str; 4] = [".cbt", ".cbs", ".cbe", ".cbc"];
+        const EXTENSIONS: [&str; 5] = [".cbt", ".cbs", ".cbe", ".cbc", ".cbl"];
         self.entity_files[slot].get_or_init(|| EntityFile::open(&self.stem, EXTENSIONS[slot])).as_ref()
     }
 
     /// Teams of game `id`, read from the extended headers file (.cbj: 32-byte
     /// header, one big-endian record per game, White's team then Black's).
     fn teams(&self, id: u32) -> Option<(i32, i32)> {
+        let (b, _) = self.extended_record(id)?;
+        Some((i32::from_be_bytes([b[0], b[1], b[2], b[3]]), i32::from_be_bytes([b[4], b[5], b[6], b[7]])))
+    }
+
+    /// En-tête étendu de la partie `id` (.cbj) : ses octets, complétés de zéros jusqu'à 120, et
+    /// la taille réellement enregistrée (8 à 120 selon la version de ChessBase qui a écrit la base).
+    fn extended_record(&self, id: u32) -> Option<([u8; 120], usize)> {
         // Read at a given offset without moving the file cursor: `read_exact_at` on Unix,
         // `seek_read` (repeated until the buffer is full) on Windows.
         #[cfg(unix)]
@@ -141,9 +150,31 @@ impl CbbDb {
         if id == 0 || id > *count {
             return None;
         }
-        let mut b = [0u8; 8];
-        read_at(file, &mut b, 32 + u64::from(id - 1) * record).ok()?;
-        Some((i32::from_be_bytes([b[0], b[1], b[2], b[3]]), i32::from_be_bytes([b[4], b[5], b[6], b[7]])))
+        let mut b = [0u8; 120];
+        let size = (*record as usize).min(b.len());
+        read_at(file, &mut b[..size], 32 + u64::from(id - 1) * record).ok()?;
+        Some((b, size))
+    }
+
+    /// Complément du tournoi `id` d'une base classique (.cbtt : en-tête de 32 octets, taille
+    /// d'enregistrement à l'octet 4, puis un enregistrement par tournoi) : latitude et longitude
+    /// (f64 gros-boutistes), règles de départage (dix octets à 0x32, leur nombre à 0x3c), date
+    /// de fin (u32 gros-boutiste à 0x3d, à partir de la version 3).
+    fn tournament_extra(&self, id: u32) -> Option<&[u8]> {
+        let bytes = self
+            .tournament_extras
+            .get_or_init(|| {
+                let mut path = self.stem.as_os_str().to_owned();
+                path.push(".cbtt");
+                std::fs::read(path).ok()
+            })
+            .as_ref()?;
+        let size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+        if size < 61 {
+            return None;
+        }
+        let at = 32 + id as usize * size;
+        bytes.get(at..at + size)
     }
 
     /// The tags that ChessBase's PGN export adds to the seven basic tags, in its order, one
@@ -175,6 +206,35 @@ impl CbbDb {
             if c.move_count() == 0 {
                 tag("Hy64Moves", "0");
             }
+            if c.result() == cbvault_format::game::GameResult::Line && c.line_evaluation() != 0 {
+                tag("LineEvaluation", &format!("${}", c.line_evaluation()));
+            }
+        }
+        // En-tête étendu (.cbj) : genre de classement de chaque joueur (16 octets à 0x26 et 0x36),
+        // étiquette de la partie (à 0x74, renvoie au fichier .cbl : huit titres de 200 octets).
+        if let Some((x, size)) = self.extended_record(id) {
+            // Sans classement, ces octets n'ont pas de sens (ils gardent parfois d'anciens restes).
+            let elos = match &h {
+                cbvault::bridge::GameHeaderRef::Classic(c) => (c.white_elo(), c.black_elo()),
+                _ => (0, 0),
+            };
+            if size >= 0x46 {
+                for (side, at) in [("White", 0x26), ("Black", 0x36)].into_iter().zip([elos.0, elos.1]).filter(|s| s.1 != 0).map(|s| s.0) {
+                    let (kind, nation) = rating_type_v1(&x[at..at + 16]);
+                    tag(&format!("{side}RatingType"), &kind);
+                    if nation != 0 {
+                        tag(&format!("{side}RatingCountry"), &format!("#{nation}"));
+                    }
+                }
+            }
+            if size >= 0x78 {
+                let game_tag = i32::from_be_bytes([x[0x74], x[0x75], x[0x76], x[0x77]]);
+                if let Some(r) = entity(4, i64::from(game_tag), 1600) {
+                    if let Some(title) = r[..1600].chunks(200).map(field_text).find(|t| !t.is_empty()) {
+                        tag("GameTag", &title);
+                    }
+                }
+            }
         }
         // Annotator (.cbc): name on 45 bytes
         if let Some(r) = entity(3, h.annotator(), 45) {
@@ -184,6 +244,11 @@ impl CbbDb {
         if let Some((white, black)) = self.teams(id) {
             // Team number (bytes 45 to 48): from 2 up, ChessBase appends it to the name in
             // Roman numerals ("Regensburg Fortuna II"). The case of number 1 has not been seen.
+            // Saison (octet 49, bit 0) et année (octets 50 à 53) de l'équipe
+            let year = |t: i32| {
+                let r = entity(2, i64::from(t), 55)?;
+                team_year(u32::from_le_bytes([r[50], r[51], r[52], r[53]]), r[49] & 1 != 0)
+            };
             let team = |t: i32| {
                 entity(2, i64::from(t), 55).map(|r| {
                     let mut name = field_text(&r[..45]);
@@ -209,6 +274,12 @@ impl CbbDb {
             if let Some((_, nation)) = b.filter(|t| t.1 != 0) {
                 tag("BlackTeamCountry", &format!("#{nation}"));
             }
+            if let Some(y) = year(white) {
+                tag("WhiteTeamYear", &y);
+            }
+            if let Some(y) = year(black) {
+                tag("BlackTeamYear", &y);
+            }
         }
         // Tournament (.cbt): title 40, site 30, date 4, type 1, teams 1, country 1, ? 1, category 1, flags 1, rounds 1
         if let Some(r) = entity(0, h.tournament(), 81) {
@@ -222,6 +293,16 @@ impl CbbDb {
             }
             if r[78] != 0 {
                 tag("EventCategory", &r[78].to_string());
+            }
+            event_flags(&mut tag, r[79]);
+            if let Some(x) = u32::try_from(h.tournament()).ok().and_then(|t| self.tournament_extra(t)) {
+                let f64_at = |at: usize| f64::from_be_bytes(x[at..at + 8].try_into().expect("8 bytes"));
+                tag("EventGeo", &geo(f64_at(0), f64_at(8)));
+                let used = usize::from(x[0x3c]).min(10);
+                tag("EventTieBreak", &tie_breaks(x[0x32..0x32 + used].iter().map(|&b| u16::from(b)), false));
+                if x.len() >= 65 {
+                    tag("EventEndDate", &date_text(u32::from_be_bytes([x[0x3d], x[0x3e], x[0x3f], x[0x40]])));
+                }
             }
         }
         // Source (.cbs): title 25, publisher 16, date 4, version date 4, version 1, quality 1
@@ -263,6 +344,135 @@ impl<'a> EntityCursor<'a> {
 }
 
 /// Tournament type as ChessBase writes it, from the type byte and the "team" flag.
+/// Année d'une équipe : « 2019 », ou « 2019/20 » pour une saison à cheval sur deux années.
+fn team_year(year: u32, season: bool) -> Option<String> {
+    match (year, season) {
+        (0, _) => None,
+        (y, true) => Some(format!("{y}/{:02}", (y + 1) % 100)),
+        (y, false) => Some(y.to_string()),
+    }
+}
+
+/// Indicateurs d'un tournoi : bits 0 et 1 = complet (toutes ses parties sont censées être dans
+/// la base), bit 2 = points d'échiquier, bit 3 = trois points par victoire.
+fn event_flags(tag: &mut dyn FnMut(&str, &str), flags: u8) {
+    if flags & 3 != 0 {
+        tag("EventComplete", "1");
+    }
+    let scoring: Vec<&str> =
+        [(4, "board points"), (8, "3 points for a win")].iter().filter(|r| flags & r.0 != 0).map(|r| r.1).collect();
+    tag("EventScoring", &scoring.join(", "));
+}
+
+/// Coordonnées d'un lieu, « latitude,longitude » à quatre décimales ; vide si elles manquent.
+fn geo(latitude: f64, longitude: f64) -> String {
+    let known = latitude.is_finite() && longitude.is_finite() && (latitude != 0.0 || longitude != 0.0);
+    if known && latitude.abs() <= 90.0 && longitude.abs() <= 180.0 {
+        format!("{latitude:.4},{longitude:.4}")
+    } else {
+        String::new()
+    }
+}
+
+/// Règles de départage d'un tournoi, dans l'ordre où elles s'appliquent. Les deux formats ne les
+/// numérotent pas de la même façon ; une règle sans nom connu garde son numéro.
+fn tie_breaks(rules: impl Iterator<Item = u16>, twocbh: bool) -> String {
+    const CLASSIC: [(u16, &str); 14] = [
+        (10, "Buchholz rating"),
+        (11, "fine Buchholz"),
+        (12, "median Buchholz"),
+        (13, "progress"),
+        (14, "Sonneborn-Berger"),
+        (21, "median2 Buchholz"),
+        (22, "Buchholz cut 1"),
+        (23, "Buchholz cut 2"),
+        (200, "Sonneborn-Berger"),
+        (201, "wins"),
+        (202, "black wins"),
+        (203, "black games"),
+        (204, "point group"),
+        (206, "Koya"),
+    ];
+    const TWOCBH: [(u16, &str); 14] = [
+        (1, "Buchholz rating"),
+        (2, "fine Buchholz"),
+        (3, "median Buchholz"),
+        (4, "progress"),
+        (5, "Sonneborn-Berger"),
+        (11, "wins"),
+        (12, "black wins"),
+        (13, "black games"),
+        (14, "point group"),
+        (16, "median2 Buchholz"),
+        (17, "Buchholz cut 1"),
+        (18, "Buchholz cut 2"),
+        (19, "Sonneborn-Berger"),
+        (21, "Koya"),
+    ];
+    let names: &[(u16, &str)] = if twocbh { &TWOCBH } else { &CLASSIC };
+    let unset = |rule: u16| if twocbh { rule == 0 } else { rule <= 2 };
+    let mut out = Vec::new();
+    for rule in rules.filter(|&r| !unset(r)) {
+        out.push(names.iter().find(|n| n.0 == rule).map_or_else(|| rule.to_string(), |n| n.1.to_owned()));
+    }
+    out.join(", ")
+}
+
+const RATING_CADENCES: [&str; 5] = ["", "bullet", "blitz", "rapid", "corr"];
+
+/// Assemble le genre d'un classement : liste (« ICCF », « chess.com », « national »…) et cadence.
+fn rating_label(list: &str, cadence: &str) -> String {
+    [list, cadence].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// Genre du classement d'un joueur dans une base classique (16 octets du .cbj) : (texte, pays
+/// d'un classement national). Vide pour le cas ordinaire, un classement international en cadence
+/// normale. Octet 1 : 1 international, 2 national ; octet 2 : cadence d'un classement national
+/// (0 normale, 1 blitz, 2 rapide, 3 correspondance) ; octet 3 : cadence d'un classement
+/// international, plus un ; octet 4 : pays ; octets 5 à 15 : nom.
+fn rating_type_v1(r: &[u8]) -> (String, u8) {
+    const CADENCES: [&str; 4] = ["", "blitz", "rapid", "corr"];
+    let cadence = |n: u8| CADENCES.get(usize::from(n)).copied().unwrap_or("");
+    match r[1] & 3 {
+        1 => {
+            let name = field_text(&r[5..16]);
+            let list = if name == "FIDE" { "" } else { name.as_str() };
+            let cadence = if list == "ICCF" { "" } else { cadence(r[3].saturating_sub(1)) };
+            (rating_label(list, cadence), 0)
+        }
+        2 => (rating_label("national", cadence(r[2])), r[4]),
+        _ => (String::new(), 0),
+    }
+}
+
+/// Genre du classement d'un joueur dans une base .2cbh (14 octets de l'en-tête) : genre dans les
+/// trois bits bas du premier mot (1 international, 2 national, 3 serveur), cadence au-dessus
+/// (0 normale, 1 bullet, 2 blitz, 3 rapide, 4 correspondance, 5 rapide sur le serveur ChessBase) ;
+/// puis la liste (u16), le pays (u16) et le nom sur huit octets (« chess.co » pour chess.com).
+fn rating_type_v2(r: &[u8]) -> (String, u8) {
+    let word = u16::from_le_bytes([r[0], r[1]]);
+    let cadence = match word >> 3 {
+        5 => "rapid",
+        n => RATING_CADENCES.get(usize::from(n)).copied().unwrap_or(""),
+    };
+    let name = field_text(&r[6..14]);
+    match word & 7 {
+        1 if name == "ICCF" || word >> 3 == 4 => ("ICCF".to_owned(), 0),
+        1 => (cadence.to_owned(), 0),
+        2 => (rating_label("national", cadence), r[4]),
+        3 => {
+            let list = match name.as_str() {
+                "chess.co" => "chess.com",
+                "LiChess" => "Lichess",
+                "CB" => "ChessBase",
+                other => other,
+            };
+            (rating_label(list, cadence), 0)
+        }
+        _ => (String::new(), 0),
+    }
+}
+
 fn event_type(style: u8, by_teams: bool) -> String {
     const KINDS: [&str; 9] = ["", "game", "match", "tourn", "swiss", "team", "k.o.", "simul", "schev"];
     let kind = (style & 15) as usize;
@@ -357,11 +567,41 @@ impl CbbDb {
         if let Some((last, first, _)) = player(h.annotator()) {
             tag("Annotator", &if first.is_empty() { last } else { format!("{last},{first}") });
         }
-        if let Some((_, _, fide)) = player(h.white()).filter(|p| p.2 != 0) {
+        // Identifiant FIDE : 0 = aucun, −1 = jamais recherché par ChessBase.
+        if let Some((_, _, fide)) = player(h.white()).filter(|p| p.2 != 0 && p.2 != u32::MAX) {
             tag("WhiteFideId", &fide.to_string());
         }
-        if let Some((_, _, fide)) = player(h.black()).filter(|p| p.2 != 0) {
+        if let Some((_, _, fide)) = player(h.black()).filter(|p| p.2 != 0 && p.2 != u32::MAX) {
             tag("BlackFideId", &fide.to_string());
+        }
+        // Échiquier (0x5e), évaluation d'une ligne (0x59 quand le résultat, à 0x58, vaut 3), genre
+        // de classement de chaque joueur (14 octets à 0x62 et 0x72), étiquette de la partie (0x50).
+        let b = h.bytes();
+        if h.board() > 0 {
+            tag("Board", &h.board().to_string());
+        }
+        if b[0x58] == 3 && b[0x59] != 0 {
+            tag("LineEvaluation", &format!("${}", b[0x59]));
+        }
+        for (side, at) in [("White", 0x62), ("Black", 0x72)] {
+            if u16::from_le_bytes([b[at - 2], b[at - 1]]) == 0 {
+                continue; // pas de classement : rien à qualifier
+            }
+            let (kind, nation) = rating_type_v2(&b[at..at + 14]);
+            tag(&format!("{side}RatingType"), &kind);
+            if nation != 0 {
+                tag(&format!("{side}RatingCountry"), &format!("#{nation}"));
+            }
+        }
+        if let Some(r) = raw(5, h.game_tag()) {
+            let mut c = EntityCursor(&r, 0);
+            for _ in 0..c.u32().unwrap_or(0) {
+                let (Some(_language), Some(title)) = (c.u32(), c.text()) else { break };
+                if !title.trim().is_empty() {
+                    tag("GameTag", title.trim());
+                    break;
+                }
+            }
         }
         let team = |id: i64| {
             let r = raw(4, id)?;
@@ -369,25 +609,32 @@ impl CbbDb {
             let mut name = c.text()?;
             let tail = c.take(5)?;
             let number = u32::from(tail[0]);
+            let year = team_year(u32::from(u16::from_le_bytes([tail[2], tail[3]])), tail[1] & 1 != 0);
             if (2..=39).contains(&number) && !name.is_empty() {
                 name.push(' ');
                 name.push_str(&"X".repeat((number / 10) as usize));
                 name.push_str(["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"][(number % 10) as usize]);
             }
-            Some((name, tail[4]))
+            Some((name, tail[4], year))
         };
         let (w, b) = (team(h.white_team()), team(h.black_team()));
-        if let Some((name, _)) = &w {
+        if let Some((name, ..)) = &w {
             tag("WhiteTeam", name);
         }
-        if let Some((name, _)) = &b {
+        if let Some((name, ..)) = &b {
             tag("BlackTeam", name);
         }
-        if let Some((_, nation)) = w.filter(|t| t.1 != 0) {
+        if let Some((_, nation, _)) = w.as_ref().filter(|t| t.1 != 0) {
             tag("WhiteTeamCountry", &format!("#{nation}"));
         }
-        if let Some((_, nation)) = b.filter(|t| t.1 != 0) {
+        if let Some((_, nation, _)) = b.as_ref().filter(|t| t.1 != 0) {
             tag("BlackTeamCountry", &format!("#{nation}"));
+        }
+        if let Some(y) = w.and_then(|t| t.2) {
+            tag("WhiteTeamYear", &y);
+        }
+        if let Some(y) = b.and_then(|t| t.2) {
+            tag("BlackTeamYear", &y);
         }
         if let Some(r) = raw(1, h.tournament()) {
             let mut c = EntityCursor(&r, 0);
@@ -403,6 +650,18 @@ impl CbbDb {
                 if t[4] != 0 {
                     tag("EventCategory", &t[4].to_string());
                 }
+                event_flags(&mut tag, t[5]);
+                // Suite de l'enregistrement : un octet, latitude et longitude (f32), pays actuel
+                // du lieu, 37 octets, nombre de règles de départage (u16), les règles (u16
+                // chacune), date de fin.
+                if let (Some(_), Some(lat), Some(long), Some(_), Some(count)) = (c.take(1), c.u32(), c.u32(), c.take(38), c.u16()) {
+                    tag("EventGeo", &geo(f64::from(f32::from_bits(lat)), f64::from(f32::from_bits(long))));
+                    let rules: Vec<u16> = (0..count).map_while(|_| c.u16()).collect();
+                    tag("EventTieBreak", &tie_breaks(rules.into_iter(), true));
+                    if let Some(end) = c.u32() {
+                        tag("EventEndDate", &date_text(end));
+                    }
+                }
             }
         }
         source(&mut tag, h.source());
@@ -412,6 +671,148 @@ impl CbbDb {
 
 /// Extra tags of row `row` (annotator, teams, tournament, source), one
 /// "Name<TAB>value" line per tag. To be freed with cbb_free_string.
+/// Code pays ChessBase des langues de texte de Hydra64 (0 anglais, 1 allemand, 2 français,
+/// 3 espagnol, 4 italien, 5 néerlandais, 6 portugais).
+const TEXT_LANGUAGES: [u32; 7] = [42, 53, 49, 43, 70, 103, 117];
+
+/// Une page HTML sans texte : ChessBase en écrit une par langue non rédigée.
+fn html_is_blank(html: &[u8]) -> bool {
+    let lower = html.to_ascii_lowercase();
+    let mut rest = &lower[lower.windows(5).position(|w| w == b"<body").unwrap_or(0)..];
+    let mut in_tag = false;
+    while let Some((&c, tail)) = rest.split_first() {
+        if !in_tag && rest.starts_with(b"&nbsp;") {
+            rest = &rest[6..];
+            continue;
+        }
+        match c {
+            b'<' => in_tag = true,
+            b'>' => in_tag = false,
+            _ if !in_tag && !c.is_ascii_whitespace() => return false,
+            _ => {}
+        }
+        rest = tail;
+    }
+    true
+}
+
+/// Texte d'une page : UTF-8 s'il est valide (le cas courant), sinon la page de codes Windows
+/// que la page annonce (`charset=windows-125x`), sinon 1251 si les octets ≥ 0xC0 l'emportent sur
+/// les lettres latines (russe), sinon 1252. Même règle que pour les textes .cbh (cbtexts.cpp).
+fn page_text(bytes: &[u8]) -> String {
+    use cbvault_format::codepage::CodePage;
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let lower = bytes.to_ascii_lowercase();
+    let needle = b"charset=windows-";
+    let declared = lower.windows(needle.len()).position(|w| w == needle).and_then(|at| {
+        std::str::from_utf8(lower.get(at + needle.len()..at + needle.len() + 4)?).ok()?.parse::<u32>().ok()
+    });
+    let page = declared.unwrap_or_else(|| {
+        let high = bytes.iter().filter(|&&b| b >= 0xC0).count();
+        let letters = bytes.iter().filter(|b| b.is_ascii_alphabetic()).count();
+        if high > letters { 1251 } else { 1252 }
+    });
+    CodePage::new(page).decode(bytes)
+}
+
+/// Parmi des versions (langue, octets), celle de la langue voulue si elle a du contenu, sinon
+/// l'anglaise, sinon la plus longue qui en a.
+fn pick_version<'a>(versions: &[(u32, &'a [u8])], wanted: u32, blank: impl Fn(&[u8]) -> bool) -> &'a [u8] {
+    for language in [wanted, TEXT_LANGUAGES[0]] {
+        if let Some(v) = versions.iter().find(|v| v.0 == language && !blank(v.1)) {
+            return v.1;
+        }
+    }
+    versions.iter().filter(|v| !blank(v.1)).max_by_key(|v| v.1.len()).map_or(&[], |v| v.1)
+}
+
+impl CbbDb {
+    /// Textes d'une base .2cbh, dans l'ordre de la base : (numéro d'enregistrement, parties non
+    /// supprimées placées avant, titre, HTML). Le texte est dans le .2cbg (marque `00 10`) :
+    /// `05 00`, taille (u32), nombre de langues (u32), puis par langue : code pays (u32),
+    /// longueur (u32), HTML en UTF-8. Son titre est l'entité de type 5 désignée à 0x28 de l'en-tête :
+    /// nombre de titres, puis par titre code pays, longueur, texte.
+    /// Suivent l'auteur (un joueur, désigné à 0x20), le titre de la source (0x18) et celui du
+    /// tournoi (0x10) auxquels le texte est rattaché, vides s'il n'en a pas.
+    fn texts_v2(&self, language: usize) -> Vec<(u32, u32, String, String, [String; 3])> {
+        use cbvault::bridge::GameHeaderRef;
+        let wanted = TEXT_LANGUAGES[language.min(TEXT_LANGUAGES.len() - 1)];
+        let mut out = Vec::new();
+        let Some(entities) = self.db.twocbh_entities() else { return out };
+        let mut games = 0u32;
+        for id in 1..=self.db.records() {
+            let Ok(GameHeaderRef::TwoCbh(h)) = self.db.header_ref(id) else { continue };
+            if h.is_deleted() {
+                continue;
+            }
+            match h.kind() {
+                RecordKind::Game | RecordKind::Analysis => games += 1,
+                RecordKind::Text => {
+                    let Ok(content) = self.db.text_content(h.moves_offset()) else { continue };
+                    let mut c = EntityCursor(&content, 6);
+                    let mut versions = Vec::new();
+                    for _ in 0..c.u32().unwrap_or(0) {
+                        let (Some(code), Some(len)) = (c.u32(), c.u32()) else { break };
+                        let Some(html) = c.take(len as usize) else { break };
+                        versions.push((code, html));
+                    }
+                    let html = page_text(pick_version(&versions, wanted, html_is_blank));
+                    let raw = entities.raw(5, h.text_title()).ok().flatten().unwrap_or_default();
+                    let mut c = EntityCursor(&raw, 0);
+                    let mut titles = Vec::new();
+                    for _ in 0..c.u32().unwrap_or(0) {
+                        let (Some(code), Some(len)) = (c.u32(), c.u32()) else { break };
+                        let Some(title) = c.take(len as usize) else { break };
+                        titles.push((code, title));
+                    }
+                    let title = page_text(pick_version(&titles, wanted, |t| t.trim_ascii().is_empty()));
+                    let id_at = |at: usize| i64::from_le_bytes(h.bytes()[at..at + 8].try_into().expect("8 bytes"));
+                    let texts_of = |kind: usize, at: usize| {
+                        let raw = entities.raw(kind, id_at(at)).ok().flatten().unwrap_or_default();
+                        let mut c = EntityCursor(&raw, 0);
+                        (c.text().unwrap_or_default(), c.text().unwrap_or_default())
+                    };
+                    let (last, first) = texts_of(0, 0x20);
+                    let author = if first.is_empty() { last } else { format!("{last},{first}") };
+                    // tournoi : le lieu précède le titre
+                    let details = [author, texts_of(2, 0x18).0, texts_of(1, 0x10).1];
+                    out.push((id, games, title.trim().to_owned(), html, details));
+                }
+                RecordKind::Unknown(_) => {}
+            }
+        }
+        out
+    }
+}
+
+/// Textes d'une base .2cbh dans la langue `language` (voir cbbridge.h).
+#[no_mangle]
+pub extern "C" fn cbb_texts(db: *const CbbDb, language: c_int) -> *mut c_char {
+    if db.is_null() {
+        return std::ptr::null_mut();
+    }
+    let d = unsafe { &*db };
+    catch_unwind(AssertUnwindSafe(|| {
+        if d.db.twocbh_headers().is_none() {
+            return std::ptr::null_mut();
+        }
+        let clean = |s: &str| s.replace(['\u{1e}', '\u{1f}'], " ");
+        let mut out = String::new();
+        for (record, games, title, html, details) in d.texts_v2(usize::try_from(language).unwrap_or(0)) {
+            out.push_str(&format!("{record}\u{1f}{games}\u{1f}{}\u{1f}{}", clean(&title), clean(&html)));
+            for detail in &details {
+                out.push('\u{1f}');
+                out.push_str(&clean(detail));
+            }
+            out.push('\u{1e}');
+        }
+        cstring(&out).into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[no_mangle]
 pub extern "C" fn cbb_extra_tags(db: *const CbbDb, row: u32) -> *mut c_char {
     let Some(d) = (unsafe { db.as_ref() }) else { return std::ptr::null_mut() };
@@ -648,6 +1049,7 @@ pub extern "C" fn cbb_open(path: *const c_char, err: *mut c_char, errlen: usize)
             cyrillic: OnceLock::new(),
             stem: cbvault::stem_of(Path::new(&path)),
             entity_files: Default::default(),
+            tournament_extras: OnceLock::new(),
             extended: OnceLock::new(),
         })))
     })
@@ -1091,6 +1493,9 @@ pub extern "C" fn cbb_extract_archive(archive: *const c_char, dir: *const c_char
 }
 
 #[cfg(test)]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1123,6 +1528,70 @@ mod tests {
         let mut err = [0xffu8; 5];
         write_err(err.as_mut_ptr().cast(), err.len(), "éléphant");
         assert_eq!(err_text(&err), "él");
+    }
+
+    #[test]
+    fn rating_types_are_named_only_when_they_are_not_the_ordinary_one() {
+        // Base classique : international en cadence normale (FIDE) = cas ordinaire, rien à dire.
+        let mut fide = [0u8; 16];
+        fide[1] = 1;
+        fide[3] = 1;
+        fide[5..9].copy_from_slice(b"FIDE");
+        assert_eq!(rating_type_v1(&fide), (String::new(), 0));
+        fide[3] = 2;
+        assert_eq!(rating_type_v1(&fide), ("blitz".to_owned(), 0));
+        let mut national = [0u8; 16];
+        national[1] = 2;
+        national[2] = 2;
+        national[4] = 53;
+        assert_eq!(rating_type_v1(&national), ("national rapid".to_owned(), 53));
+        // Base .2cbh : genre dans les trois bits bas, cadence au-dessus.
+        let v2 = |word: u16, nation: u8, name: &[u8]| {
+            let mut r = [0u8; 14];
+            r[..2].copy_from_slice(&word.to_le_bytes());
+            r[4] = nation;
+            r[6..6 + name.len()].copy_from_slice(name);
+            rating_type_v2(&r)
+        };
+        assert_eq!(v2(1, 0, b"FIDE"), (String::new(), 0));
+        assert_eq!(v2(1 | 2 << 3, 0, b"FIDE"), ("blitz".to_owned(), 0));
+        assert_eq!(v2(1 | 4 << 3, 0, b"ICCF"), ("ICCF".to_owned(), 0));
+        assert_eq!(v2(2 | 3 << 3, 49, b""), ("national rapid".to_owned(), 49));
+        assert_eq!(v2(3 | 1 << 3, 196, b"chess.co"), ("chess.com bullet".to_owned(), 0));
+        assert_eq!(v2(3 | 5 << 3, 196, b"CB"), ("ChessBase rapid".to_owned(), 0));
+    }
+
+    #[test]
+    fn tournament_details_are_written_only_when_set() {
+        assert_eq!(geo(0.0, 0.0), "");
+        assert_eq!(geo(f64::NAN, 2.0), "");
+        assert_eq!(geo(55.7558, 37.6173), "55.7558,37.6173");
+        assert_eq!(team_year(0, true), None);
+        assert_eq!(team_year(2019, false).as_deref(), Some("2019"));
+        assert_eq!(team_year(1999, true).as_deref(), Some("1999/00"));
+        // Les règles non renseignées sont passées ; les deux formats ont leur numérotation.
+        assert_eq!(tie_breaks([1, 2, 200, 201, 99].into_iter(), false), "Sonneborn-Berger, wins, 99");
+        assert_eq!(tie_breaks([0, 19, 11].into_iter(), true), "Sonneborn-Berger, wins");
+        let mut tags = Vec::new();
+        event_flags(&mut |name: &str, value: &str| tags.push(format!("{name}={value}")), 0b1010);
+        assert_eq!(tags, ["EventComplete=1", "EventScoring=3 points for a win"]);
+    }
+
+    #[test]
+    fn a_text_is_taken_in_the_wanted_language_when_it_has_one() {
+        let blank = b"<html><head><title>x</title></head><BODY> &nbsp;<p>\n</p></body></html>";
+        assert!(html_is_blank(blank));
+        assert!(!html_is_blank(b"<html><body><p>Bonjour</p></body></html>"));
+        let versions: [(u32, &[u8]); 3] = [(42, b"<body>Hello</body>"), (49, blank), (53, b"<body>Guten Tag, lange Fassung</body>")];
+        // français vide → anglais ; allemand demandé → allemand ; sans anglais → la plus longue
+        assert_eq!(pick_version(&versions, 49, html_is_blank), b"<body>Hello</body>");
+        assert_eq!(pick_version(&versions, 53, html_is_blank), versions[2].1);
+        assert_eq!(pick_version(&versions[1..], 49, html_is_blank), versions[2].1);
+        assert_eq!(pick_version(&versions[1..2], 49, html_is_blank), b"");
+        // UTF-8 valide gardé ; sinon la page annoncée, sinon 1252
+        assert_eq!(page_text("½ é".as_bytes()), "½ é");
+        assert_eq!(page_text(b"\xbd-\xbd caf\xe9"), "½-½ café");
+        assert_eq!(page_text(b"<meta charset=windows-1251>\xcf\xe0\xf0\xf2\xe8\xff"), "<meta charset=windows-1251>Партия");
     }
 
     #[test]

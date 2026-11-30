@@ -301,7 +301,8 @@ Checks of 21 November 2026:
   have exactly the same moves; the other 183 are games ChessBase retouched between the editions
   (moves swapped or corrected in old games, games completed, symbols removed), not reading errors.
 
-The texts of a `.2cbh` database are not taken over.
+The texts of a `.2cbh` database are taken over like those of a `.cbh` database (see "Texts of
+ChessBase databases" below).
 
 **ChessBase installers on Linux**: the `Setup….exe` files of the databases, the players
 encyclopedia and the opening books are NSIS archives, sometimes with a 7z archive inside. 7-Zip
@@ -459,11 +460,16 @@ Measurements made on 20 November 2026 on a 32-thread machine, once each.
 ## Texts of ChessBase databases
 
 The texts of a `.cbh` database (introductions, lessons, tournament reports) are read directly from
-the `.cbh` / `.cbg` files (`src/chessbase/cbtexts.*`, format in `docs/chessbase-texts.md`). On
-conversion, each stays in its place among the games, as a game without moves: White = title, event
-"Texte", plain text as a comment. *Database → Texts of the ChessBase database…* displays them
-formatted. Checked on the 1,740 texts of the Mega and on a course database in Cyrillic. Not taken
-over: links to games, images, texts of `.2cbh` databases.
+the `.cbh` / `.cbg` files (`src/chessbase/cbtexts.*`), those of a `.2cbh` database by the Rust
+bridge (`cbb_texts`); both formats are described in `docs/chessbase-texts.md`. On conversion, each
+stays in its place among the games, as a game without moves: White = title, event "Texte", plain
+text as a comment. *Database → Texts of the ChessBase database…* displays them formatted, with the
+pictures of the `<database>.html` folder. The `.cbh` reader was checked on the 1,740 texts of the
+Mega and on a course database in Cyrillic; the `.2cbh` reader on a 13-text database converted by
+ChessBase from a `.cbh` one (same titles, same texts), not yet on a Mega. A link to a game keeps
+its label ("Leko,P - Kramnik,V 0-1"), and the author and source of a text go into the tags
+`Annotator` and `SourceTitle`. Not taken over into the converted database: the links themselves,
+pictures.
 
 ## Chess960
 

@@ -217,6 +217,7 @@ impl Commentary<'_> {
         let items = [range(index, GAME_POSITION), &[][..]];
         graphics(self.parts, anns, items)?;
         medals(self.parts, anns, items)?;
+        extras(self.parts, anns, items)?;
         if !self.evp.is_empty() {
             let part = self.parts.push(Sep::None);
             part.token = true;
@@ -259,6 +260,7 @@ impl Notes for Commentary<'_> {
         times(self.parts, anns, items)?;
         graphics(self.parts, anns, items)?;
         medals(self.parts, anns, items)?;
+        extras(self.parts, anns, items)?;
         // The texts and the quotations share one pass: ChessBase's export
         // writes a quoted game where its record stands among the texts.
         texts(self.parts, anns, items, false)?;
@@ -819,7 +821,10 @@ fn clean_into(out: &mut String, bytes: &[u8], own_language: bool, is_classic: bo
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     let bytes = &bytes[..end];
     match std::str::from_utf8(bytes) {
-        Ok(text) => push_clean_text(out, text, own_language, false, is_classic, raw_mixed),
+        Ok(text) => match weak_point_symbols(text) {
+            Some(fixed) => push_clean_text(out, &fixed, own_language, true, true, raw_mixed),
+            None => push_clean_text(out, &figurine_characters(text), own_language, false, is_classic, raw_mixed),
+        },
         Err(_) if cyrillic(bytes) || (cyrillic_context() && cyrillic_in_context(bytes)) => {
             // Hydra64 : texte en Windows-1251 (bases russes). L'export de ChessBase le lirait
             // en Windows-1252 et y remplacerait des lettres par ses symboles ; ici il est lu
@@ -863,7 +868,10 @@ fn clean_into(out: &mut String, bytes: &[u8], own_language: bool, is_classic: bo
             // first non-ASCII byte still takes ChessBase's export table
             // (games 11204, 16995).
             let (own_language, code_page) = if raw_mixed { (false, false) } else { (own_language, true) };
-            push_clean_text(out, &text, own_language, code_page, is_classic, raw_mixed);
+            match weak_point_symbols(&text) {
+                Some(fixed) => push_clean_text(out, &fixed, own_language, true, true, raw_mixed),
+                None => push_clean_text(out, &text, own_language, code_page, is_classic, raw_mixed),
+            }
         }
     }
 }
@@ -1004,7 +1012,12 @@ fn push_clean_text(
             out.push_str("[#]");
             continue;
         }
-        let c = if code_page && (is_classic || own_language) { export_char(c) } else { c };
+        // Hydra64 : les octets de page de code d'un texte .2cbh sont traduits eux aussi. L'export
+        // de ChessBase '26 les laisse en Windows-1252 quand le texte n'a pas de langue propre
+        // (« ¤h4 », « …g4 ») ; ce sont pourtant les mêmes figurines et symboles que dans la base
+        // .cbh d'origine, où la même partie les donne traduits.
+        let _ = is_classic;
+        let c = if code_page { export_char(c) } else { c };
         match c {
             '{' => out.push('('),
             '}' => out.push(')'),
@@ -1499,4 +1512,243 @@ fn move_clock(parts: &mut Parts, anns: AnnotationsRef<'_>, items: [&[(i32, u32)]
         part.text.push(']');
     }
     Ok(())
+}
+
+/// Hydra64 : les annotations que l'export PGN de ChessBase laisse de côté, écrites en commandes
+/// pour que rien ne se perde à la conversion :
+///
+/// - `18` position critique : `[%crit opening]`, `middlegame` ou `endgame` ;
+/// - `1c` lien web : `[%weblink "adresse" "légende"]` ;
+/// - `23` couleur de variante : `[%varcolor #RRGGBB]`, suivi de ` M` (les coups seuls), ` L` (la
+///   ligne principale seule) ou ` ML` ;
+/// - `14` structure de pions : `[%pawnstruct n]` ;
+/// - `15` trajet de pièce : `[%path e4 n]` ;
+/// - `25` temps dans une vidéo : `[%vst n]` ;
+/// - tout autre genre que rien ne rend (08, 1a, son, image, vidéo, coup par correspondance…) :
+///   `[%cbraw genre octets]`, en hexadécimal, tel qu'il est dans la base.
+fn extras(parts: &mut Parts, anns: AnnotationsRef<'_>, items: [&[(i32, u32)]; 2]) -> Result<()> {
+    use std::fmt::Write;
+    let classic = anns.is_classic();
+    for &(_, offset) in items.into_iter().flatten() {
+        let Annotation::Other { code, data } = anns.annotation_at(offset)? else { continue };
+        let mut text = String::new();
+        match (code, data) {
+            // rendus ailleurs
+            (0x07 | 0x09 | 0x13 | 0x16 | 0x17 | 0x21 | 0x22 | 0x24 | 0x26, _) => continue,
+            (0x18, &[kind]) => {
+                text.push_str("[%crit ");
+                match kind {
+                    1 => text.push_str("opening"),
+                    2 => text.push_str("middlegame"),
+                    3 => text.push_str("endgame"),
+                    n => push_number(&mut text, i64::from(n)),
+                }
+                text.push(']');
+            }
+            (0x14, &[kind]) => {
+                let _ = write!(text, "[%pawnstruct {kind}]");
+            }
+            (0x15, &[kind, square @ 1..=64]) => {
+                let square = square - 1;
+                let _ = write!(text, "[%path {}{} {kind}]", char::from(b'a' + square / 8), char::from(b'1' + square % 8));
+            }
+            (0x23, &[a, b, c, d]) => {
+                // Base .cbh : indicateurs, bleu, vert, rouge ; base .2cbh : rouge, vert, bleu,
+                // indicateurs (les deux lectures rendent la même couleur pour une même partie).
+                let (flags, blue, green, red) = if classic { (a, b, c, d) } else { (d, c, b, a) };
+                let _ = write!(text, "[%varcolor #{red:02X}{green:02X}{blue:02X}");
+                if flags & 3 != 0 {
+                    text.push(' ');
+                    if flags & 2 != 0 {
+                        text.push('M');
+                    }
+                    if flags & 1 != 0 {
+                        text.push('L');
+                    }
+                }
+                text.push(']');
+            }
+            (0x25, &[a, b, c, d]) => {
+                let time = if classic { i32::from_be_bytes([a, b, c, d]) } else { i32::from_le_bytes([a, b, c, d]) };
+                let _ = write!(text, "[%vst {time}]");
+            }
+            (0x1c, _) => match web_link(data, classic) {
+                Some((url, caption)) => {
+                    let _ = write!(text, "[%weblink \"{}\" \"{}\"]", quoted(url, true), quoted(caption, false));
+                }
+                None => raw_annotation(&mut text, code, data),
+            },
+            _ => raw_annotation(&mut text, code, data),
+        }
+        let part = parts.push(Sep::None);
+        part.token = true;
+        part.text.push_str(&text);
+    }
+    Ok(())
+}
+
+/// Hydra64 : l'adresse et la légende d'un lien web. Base .cbh : taille (u16), puis deux textes
+/// précédés de leur longueur sur un octet ; base .2cbh : un octet, puis deux textes précédés de
+/// leur longueur sur quatre octets.
+fn web_link(data: &[u8], classic: bool) -> Option<(&[u8], &[u8])> {
+    let mut rest = data.get(if classic { 2 } else { 1 }..)?;
+    let mut field = || {
+        let len = if classic {
+            let (&len, tail) = rest.split_first()?;
+            rest = tail;
+            usize::from(len)
+        } else {
+            let (len, tail) = rest.split_first_chunk::<4>()?;
+            rest = tail;
+            u32::from_le_bytes(*len) as usize
+        };
+        let (text, tail) = rest.split_at_checked(len)?;
+        rest = tail;
+        Some(text)
+    };
+    let url = field()?;
+    Some((url, field().unwrap_or_default()))
+}
+
+/// Hydra64 : un texte entre guillemets dans une commande — ni guillemet, ni crochet ou accolade
+/// fermants, qui termineraient la commande ou le commentaire. Dans une adresse ils sont écrits
+/// `%22`, `%5D`, `%7D` ; ailleurs remplacés.
+fn quoted(bytes: &[u8], url: bool) -> String {
+    let text = cbvault_format::codepage::CodePage::WESTERN.utf8_or(bytes);
+    let mut out = String::with_capacity(text.len());
+    for c in text.trim_end_matches('\0').chars() {
+        match (c, url) {
+            ('"', true) => out.push_str("%22"),
+            (']', true) => out.push_str("%5D"),
+            ('}', true) => out.push_str("%7D"),
+            ('"', false) => out.push('\''),
+            (']', false) | ('}', false) => out.push(')'),
+            ('{', false) => out.push('('),
+            (c, _) if c.is_control() => out.push(' '),
+            (c, _) => out.push(c),
+        }
+    }
+    out
+}
+
+/// Hydra64 : une annotation d'un genre sans rendu propre, telle qu'elle est dans la base.
+fn raw_annotation(out: &mut String, code: u16, data: &[u8]) {
+    use std::fmt::Write;
+    let _ = write!(out, "[%cbraw {code:02x}");
+    if !data.is_empty() {
+        out.push(' ');
+        for byte in data {
+            let _ = write!(out, "{byte:02x}");
+        }
+    }
+    out.push(']');
+}
+
+/// Hydra64 : « × » (point faible) suivi d'un symbole s'écrit dans la base avec deux octets,
+/// `D7` puis l'octet du symbole — une figurine (`A2` à `A7`), un signe (`BB`, `91`…). Ces deux
+/// octets se trouvent être de l'UTF-8 valide : une lettre hébraïque (U+05C0 à U+05FF). Lu ainsi,
+/// « ×¦h5 » (la tour h5 est faible) devenait « צh5 ». Un texte en hébreu a des mots, donc des
+/// lettres qui se suivent ; quand aucune lettre hébraïque n'en touche une autre, ce sont ces
+/// symboles, et le texte est rendu avec « × » et le caractère Windows-1252 du second octet.
+/// `None` pour tout autre texte, hébreu véritable compris.
+fn weak_point_symbols(text: &str) -> Option<String> {
+    let hebrew = |c: char| ('\u{590}'..='\u{5ff}').contains(&c);
+    if !text.chars().any(hebrew) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() + 4);
+    let mut previous = false;
+    for c in text.chars() {
+        if !hebrew(c) {
+            out.push(c);
+            previous = false;
+        } else if !previous && c >= '\u{5c0}' {
+            out.push('\u{d7}');
+            out.push(CodePage::WESTERN.char(0x80 + (c as u32 - 0x5c0) as u8));
+            previous = true;
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Hydra64 : les figurines qu'un texte UTF-8 porte sous la forme des caractères ¢ £ ¤ ¥ ¦ §
+/// (roi, dame, cavalier, fou, tour, pion dans la police de ChessBase : « ¤b4 », « ¥d3-c4 »)
+/// deviennent les caractères privés des figurines, comme dans un texte en page de code. Un signe
+/// suivi d'un nombre (« £100 », « § 3 ») reste ce qu'il est. De même pour « … » devant un coup.
+fn figurine_characters(text: &str) -> std::borrow::Cow<'_, str> {
+    let figurine = |c: char| matches!(c, '\u{a2}'..='\u{a7}');
+    if !text.chars().any(|c| figurine(c) || c == '\u{2026}') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut rest = text.chars().peekable();
+    let mut before = ' ';
+    while let Some(c) = rest.next() {
+        let next = rest.peek().copied();
+        let mut ahead = rest.clone().skip_while(|n| *n == ' ');
+        if figurine(c) && !ahead.next().is_some_and(|n| n.is_ascii_digit()) {
+            out.push(export_char(c));
+        } else if c == '\u{2026}'
+            && !before.is_alphanumeric()
+            && next.is_some_and(|n| n.is_ascii_alphanumeric() || figurine(n) || ('\u{e024}'..='\u{e029}').contains(&n))
+        {
+            // « … » collé devant un coup (« …e5 », « …£c6xg2# ») est le signe « avec l'idée » de
+            // la police de ChessBase ; en fin de phrase, ce sont des points de suspension.
+            out.push(export_char(c));
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod hydra64_tests {
+    use super::*;
+
+    fn cleaned(bytes: &[u8], classic: bool) -> String {
+        let mut out = String::new();
+        clean_into(&mut out, bytes, false, classic, false);
+        out
+    }
+
+    #[test]
+    fn a_weak_point_and_its_figurine_are_not_hebrew() {
+        // « × » puis la tour (D7 A6), dans un texte par ailleurs en page de code (85 = « … »).
+        let text = cleaned(b"\xd7\xa6h5,\xa5e2 \x85g4", true);
+        assert_eq!(text, "\u{d7}\u{e026}h5,\u{e027}e2 \u{e00d}g4");
+        // Même résultat dans une base .2cbh, et quand le reste du texte est de l'ASCII.
+        assert_eq!(cleaned(b"\xd7\xa6h5,\xa5e2 \x85g4", false), text);
+        assert_eq!(cleaned(b"\xd7\xa4e8, d6", false), "\u{d7}\u{e028}e8, d6");
+        // Un mot hébreu reste de l'hébreu.
+        assert_eq!(weak_point_symbols("\u{5e9}\u{5dc}\u{5d5}\u{5dd}"), None);
+        assert_eq!(cleaned("\u{5e9}\u{5dc}\u{5d5}\u{5dd}".as_bytes(), false), "\u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+    }
+
+    #[test]
+    fn figurines_of_a_utf8_text_are_translated() {
+        assert_eq!(figurine_characters("avec \u{a4}b4 et \u{a5}d3-c4"), "avec \u{e028}b4 et \u{e027}d3-c4");
+        assert_eq!(figurine_characters("\u{2026}e5+- \u{2026}\u{a3}c6"), "\u{e00d}e5+- \u{e00d}\u{e025}c6");
+        // Une somme, un paragraphe, des points de suspension : inchangés.
+        assert_eq!(figurine_characters("\u{a3}100, \u{a7} 3, et puis\u{2026}"), "\u{a3}100, \u{a7} 3, et puis\u{2026}");
+        assert!(matches!(figurine_characters("rien"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_web_link_reads_in_both_formats() {
+        let classic = b"\x09\x00\x05a.b/c\x01x";
+        assert_eq!(web_link(classic, true), Some((&b"a.b/c"[..], &b"x"[..])));
+        let v2 = b"\x01\x05\x00\x00\x00a.b/c\x00\x00\x00\x00";
+        assert_eq!(web_link(v2, false), Some((&b"a.b/c"[..], &b""[..])));
+        assert_eq!(web_link(b"\x09\x00\x30a", true), None);
+        // Rien qui ferme la commande ou le commentaire.
+        assert_eq!(quoted(b"http://x/?a=\"b\"]}", true), "http://x/?a=%22b%22%5D%7D");
+        assert_eq!(quoted(b"voir {ici} \"l\xe0\"", false), "voir (ici) 'là'");
+        let mut raw = String::new();
+        raw_annotation(&mut raw, 0x1a, &[0, 0x1f, 0xff]);
+        assert_eq!(raw, "[%cbraw 1a 001fff]");
+    }
 }

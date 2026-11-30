@@ -244,6 +244,25 @@ std::string withoutCommands(const std::string& comment)
     return out;
 }
 
+std::string commandArgument(const std::string& comment, const char* name)
+{
+    const std::string open = std::string("[%") + name;
+    for (size_t at = 0; (at = comment.find(open, at)) != std::string::npos; at += open.size()) {
+        const size_t from = at + open.size();
+        // "[%crit" must not match "[%critical": the name ends at a space, a line break or "]"
+        if (from >= comment.size() || !(comment[from] == ' ' || comment[from] == '\n' || comment[from] == ']')) continue;
+        const size_t end = comment.find(']', from);
+        if (end == std::string::npos) return {};
+        std::string value = comment.substr(from, end - from);
+        for (char& c : value)
+            if (c == '\n' || c == '\r') c = ' ';
+        while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+        while (!value.empty() && value.back() == ' ') value.pop_back();
+        return value;
+    }
+    return {};
+}
+
 int elapsedSeconds(const std::string& comment)
 {
     const size_t at = comment.find("[%emt");

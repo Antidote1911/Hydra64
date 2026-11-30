@@ -9,6 +9,7 @@
 #include "theme.h"
 
 #include <QContextMenuEvent>
+#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QToolButton>
@@ -66,8 +67,11 @@ NotationView::NotationView(GameSession* session, QWidget* parent)
     connect(this, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
         const QString s = url.toString();
         if (s == QLatin1String("info:")) emit infoRequested();
-        else if (s.startsWith(QLatin1String("n:")))
+        else if (s.startsWith(QLatin1String("n:"))) {
             if (Node* n = m_session->game().findById(s.mid(2).toInt())) m_session->goTo(n);
+        } else if (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https")) {
+            QDesktopServices::openUrl(url); // web link of a ChessBase annotation
+        }
     });
     connect(session, &GameSession::treeChanged, this, &NotationView::rebuild);
     connect(session, &GameSession::graphicsChanged, this, &NotationView::rebuild); // "↗" marker
@@ -130,6 +134,30 @@ QString NotationView::moveHtml(const Node* n, bool forceNumber, bool mainline) c
         QStringList names;
         for (const std::string& m : pgn::medalNames(n->medals)) names << QString::fromStdString(m);
         html += QStringLiteral(" <span style='color:%1;'>★ %2</span>").arg(theme::Accent.name(), names.join(QStringLiteral(", ")).toHtmlEscaped());
+    }
+    // ChessBase annotations that its PGN export leaves out, kept in the comment as commands
+    if (n->comment.find("[%") != std::string::npos) {
+        if (const std::string kind = pgn::commandArgument(n->comment, "crit"); !kind.empty()) {
+            const QString stage = kind == "opening" ? NotationView::tr("ouverture") : kind == "middlegame" ? NotationView::tr("milieu de partie")
+                                : kind == "endgame" ? NotationView::tr("finale") : QString();
+            html += QStringLiteral(" <span style='color:%1;' title='%2'>◆ %3</span>")
+                        .arg(theme::Accent.name(), NotationView::tr("Position critique marquée dans ChessBase"),
+                             stage.isEmpty() ? NotationView::tr("position critique") : NotationView::tr("position critique (%1)").arg(stage));
+        }
+        if (const std::string colour = pgn::commandArgument(n->comment, "varcolor"); colour.size() >= 7 && colour[0] == '#')
+            if (const QColor c(QString::fromStdString(colour.substr(0, 7))); c.isValid())
+                html += QStringLiteral(" <span style='color:%1;' title='%2'>●</span>").arg(c.name(), NotationView::tr("Couleur donnée à cette variante dans ChessBase"));
+        if (const std::string link = pgn::commandArgument(n->comment, "weblink"); link.size() > 2 && link[0] == '"') {
+            // "address" "caption": only http and https addresses become links
+            const QString text = QString::fromStdString(link);
+            const qsizetype end = text.indexOf(QLatin1Char('"'), 1);
+            const QUrl url(text.mid(1, end - 1), QUrl::StrictMode);
+            const qsizetype from = text.indexOf(QLatin1Char('"'), end + 1), to = text.lastIndexOf(QLatin1Char('"'));
+            const QString caption = from > end && to > from ? text.mid(from + 1, to - from - 1).trimmed() : QString();
+            if (end > 1 && url.isValid() && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https")))
+                html += QStringLiteral(" <a href='%1'><span style='color:%2;text-decoration:underline;'>%3</span></a>")
+                            .arg(QString::fromLatin1(url.toEncoded()).toHtmlEscaped(), theme::Accent.name(), (caption.isEmpty() ? url.toString() : caption).toHtmlEscaped());
+        }
     }
     if (!n->graphics.empty()) // arrows or marked squares on this position
         html += QStringLiteral("<span style='color:%1;'>↗</span>").arg(theme::Accent.name());

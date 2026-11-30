@@ -88,7 +88,10 @@ impl<'a> GameAnnotations<'a> {
         if record.len() < HEAD {
             return Err(Error::corrupt(path, 0, "the record is shorter than its head"));
         }
-        if be_u24(record, 0) != id {
+        // Hydra64 : un numéro de partie nul n'a pas été renseigné par le programme qui a écrit la
+        // base (aucune partie ne porte le numéro 0) ; l'enregistrement est celui que l'en-tête
+        // désigne et se lit. Un numéro d'une autre partie reste un dégât.
+        if be_u24(record, 0) != id && be_u24(record, 0) != 0 {
             return Err(Error::corrupt(path, 0, "the head names another game"));
         }
         if record[3..7] != MARK {

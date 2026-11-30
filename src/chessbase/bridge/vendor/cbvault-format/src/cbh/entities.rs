@@ -274,7 +274,9 @@ pub enum Entity {
     Team,
 }
 
-#[cfg(test)]
+// Hydra64 : ces tests ont besoin de la crate `cbvault_fixtures`, qui n'est pas publiée. Ils sont
+// mis de côté (cfg `cbvault_fixtures`) pour que les autres tests de la crate se compilent et tournent.
+#[cfg(all(test, cbvault_fixtures))]
 mod tests {
     use super::*;
     use cbvault_fixtures::classic::Builder;

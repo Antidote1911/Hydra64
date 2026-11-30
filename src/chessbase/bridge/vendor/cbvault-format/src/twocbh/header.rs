@@ -158,7 +158,9 @@ impl GameHeader {
 
     /// Guiding text title game tag entity ID in `.2lid`.
     pub fn text_title(&self) -> i64 {
-        le_i64(&self.b, 0x18)
+        // Hydra64 : le titre d'un texte est à 0x28 ; 0x18 est sa source (vérifié sur une base
+        // convertie par ChessBase, dont les titres sont ceux de la base .cbh d'origine).
+        le_i64(&self.b, 0x28)
     }
 
     /// Analysis title game tag entity ID in `.2lid`.

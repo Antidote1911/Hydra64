@@ -118,13 +118,24 @@ impl GameRef {
 }
 
 /// The table, modifier and encoder of an encoding mode whose table is known.
-fn mode(m: u8) -> Result<(&'static [u8; 256], bool, bool)> {
-    // (table, pre modifier, simple encoder)
+fn mode(m: u8) -> Result<(&'static [u8; 256], bool, bool, bool)> {
+    // (table, pre modifier, simple encoder, reverse order)
+    // Hydra64 : modes 1, 2, 3, 6, 7 et 11 ajoutés. Un mode se lit par ses bits : bit 0 = codage
+    // simple (deux octets par coup), bit 1 = ordre inversé, bit 2 = modificateur appliqué après la
+    // table ; 10 et 11 sont les modes 4 et 6 du Chess960. Les modes 8 et 9 (qui perd gagne) et
+    // 12 et au-delà (autres variantes) ne sont pas des parties d'échecs : ils restent refusés.
     match m {
-        0 => Ok((&tables::MODE_0, true, false)),
-        4 => Ok((&tables::MODE_4, false, false)),
-        5 => Ok((&tables::MODE_5, false, true)),
-        10 => Ok((&tables::MODE_10, false, false)),
+        0 => Ok((&tables::MODE_0, true, false, false)),
+        1 => Ok((&tables::MODE_1, true, true, false)),
+        2 => Ok((&tables::MODE_2, true, false, true)),
+        3 => Ok((&tables::MODE_3, true, true, true)),
+        4 => Ok((&tables::MODE_4, false, false, false)),
+        5 => Ok((&tables::MODE_5, false, true, false)),
+        6 => Ok((&tables::MODE_6, false, false, true)),
+        7 => Ok((&tables::MODE_7, false, true, true)),
+        10 => Ok((&tables::MODE_10, false, false, false)),
+        11 => Ok((&tables::MODE_11, false, false, true)),
+        8 | 9 => Err(Error::corrupt("<.cbg>", 0, format!("encoding mode {m} (losing chess) is not supported"))),
         _ => Err(Error::corrupt("<.cbg>", 0, format!("encoding mode {m} is not supported"))),
     }
 }
@@ -142,6 +153,8 @@ struct Walker<'v, S> {
     branch_next: bool,
     table: &'static [u8; 256],
     pre: bool,
+    /// Hydra64 : ordre inversé (modes 3 et 7), où le codage simple échange départ et arrivée.
+    reverse: bool,
     /// The castling right a castling move lacked, when that stopped the walk.
     missing_right: Cell<Option<(Color, bool)>>,
 }
@@ -452,7 +465,9 @@ impl<S: MoveSink> Walker<'_, S> {
             if word & 0x8000 != 0 {
                 self.start_variation()?;
             }
-            let mv = self.by_squares(word & 0x3fff, false)?;
+            // Hydra64 : en ordre inversé, la case d'arrivée est écrite avant celle de départ.
+            let squares = if self.reverse { word & 0x3000 | (word & 63) << 6 | word >> 6 & 63 } else { word & 0x3fff };
+            let mv = self.by_squares(squares, false)?;
             self.play(mv, word)?;
             if word & 0x4000 != 0 {
                 self.end_line()?;
@@ -535,19 +550,20 @@ fn run(
     start: &Start,
     sink: &mut impl MoveSink,
 ) -> (Result<TreeStats>, Option<(Color, bool)>) {
-    let setup = || -> Result<(&'static [u8; 256], bool, bool, Board, Pieces)> {
-        let (table, pre, simple) = mode(game.mode())?;
+    let setup = || -> Result<(&'static [u8; 256], bool, bool, bool, Board, Pieces)> {
+        let (table, pre, simple, reverse) = mode(game.mode())?;
         let (board, pieces) = match start {
-            Start::Standard => (standard_board(), Pieces::standard()),
+            Start::Standard if !reverse => (standard_board(), Pieces::standard()),
             _ => {
                 let b = start_board(start)?;
-                let p = Pieces::scan(&b)?;
+                // Hydra64 : en ordre inversé les pièces sont numérotées de h8 vers a1.
+                let p = Pieces::scan(&b, reverse)?;
                 (b, p)
             }
         };
-        Ok((table, pre, simple, board, pieces))
+        Ok((table, pre, simple, reverse, board, pieces))
     };
-    let (table, pre, simple, board, pieces) = match setup() {
+    let (table, pre, simple, reverse, board, pieces) = match setup() {
         Ok(v) => v,
         // An error before the first move names the game it belongs to.
         Err(Error::Move { ply, detail, .. }) => {
@@ -567,6 +583,7 @@ fn run(
         branch_next: false,
         table,
         pre,
+        reverse,
         missing_right: Cell::new(None),
     };
     let stream = game.stream();
@@ -592,4 +609,123 @@ fn run(
 /// A square as its `e2` text, for error details.
 fn square_text(sq: Square) -> String {
     String::from_utf8_lossy(&sq.to_alg()).into_owned()
+}
+
+// Hydra64 : les modes ajoutés (1, 2, 3, 6, 7) doivent rendre la même partie que le mode 0.
+#[cfg(test)]
+mod hydra64_modes {
+    use super::*;
+    use std::path::Path;
+
+    #[derive(Default, PartialEq, Debug)]
+    struct Log(Vec<u32>);
+
+    impl MoveSink for Log {
+        fn play(&mut self, _: &Board, mv: u16, main: bool) {
+            self.0.push(u32::from(mv) | u32::from(main) << 16);
+        }
+        fn played(&mut self, _: &Board) {}
+        fn branch(&mut self) {
+            self.0.push(1 << 20);
+        }
+        fn resume(&mut self) {
+            self.0.push(2 << 20);
+        }
+    }
+
+    fn record(mode: u8, stream: &[u8]) -> Vec<u8> {
+        let size = stream.len() + 4;
+        let mut rec = vec![mode, 0, (size >> 8) as u8, size as u8];
+        rec.extend_from_slice(stream);
+        rec
+    }
+
+    fn decode(mode: u8, stream: &[u8]) -> Log {
+        let rec = record(mode, stream);
+        let game = GameMoves::parse(Path::new("test.cbg"), &rec).unwrap();
+        let mut log = Log::default();
+        walk(GameRef::new(1), &game, &mut log).unwrap();
+        log
+    }
+
+    /// The byte that translates to `value` when `n` moves have been decoded.
+    fn untranslate(table: &[u8; 256], pre: bool, value: u8, n: u8) -> u8 {
+        let inverse = |v: u8| table.iter().position(|&t| t == v).unwrap() as u8;
+        if pre { inverse(value).wrapping_add(n) } else { inverse(value.wrapping_add(n)) }
+    }
+
+    // 1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 (3...Nf6) 4.Ba4 Rb8, in compact codes.
+    const CODES: [u8; 12] = [128, 128, 105, 101, 84, 254, 111, 87, 46, 255, 108, 255];
+
+    /// The same code with the pieces numbered from `h8`: the two rooks, bishops and knights
+    /// trade numbers and pawn `i` becomes pawn `7 - i`.
+    fn reversed(code: u8) -> u8 {
+        match code {
+            39..=52 | 67..=80 => code + 14,
+            53..=66 | 81..=94 => code - 14,
+            95..=102 => code + 8,
+            103..=110 => code - 8,
+            111..=142 => 111 + (7 - (code - 111) / 4) * 4 + (code - 111) % 4,
+            _ => code,
+        }
+    }
+
+    fn compact(mode_number: u8) -> Vec<u8> {
+        let (table, pre, _, reverse) = mode(mode_number).unwrap();
+        let mut n = 0u8;
+        CODES
+            .iter()
+            .map(|&code| {
+                let byte = untranslate(table, pre, if reverse { reversed(code) } else { code }, n);
+                if code < 235 {
+                    n += 1;
+                }
+                byte
+            })
+            .collect()
+    }
+
+    fn simple(mode_number: u8, expected: &Log) -> Vec<u8> {
+        let (table, pre, _, reverse) = mode(mode_number).unwrap();
+        let cb = |s: Square| u16::from(s.file() * 8 + s.rank());
+        let mut out = Vec::new();
+        let mut n = 0u8;
+        let moves: Vec<u16> = expected.0.iter().filter(|&&e| e < 1 << 20).map(|&e| e as u16).collect();
+        for (i, &word) in moves.iter().enumerate() {
+            let mv = Move::from_word(word);
+            let (from, to) = (cb(mv.from()), cb(mv.to()));
+            let mut v = if reverse { to | from << 6 } else { from | to << 6 };
+            // 3...a6 opens the variation; 4...Rb8 and 3...Nf6 end their lines.
+            if i == 5 {
+                v |= 0x8000;
+            }
+            if i == 7 || i == 8 {
+                v |= 0x4000;
+            }
+            out.push(untranslate(table, pre, (v >> 8) as u8, n));
+            out.push(untranslate(table, pre, v as u8, n));
+            n += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn every_mode_reads_the_same_game() {
+        let expected = decode(0, &compact(0));
+        assert_eq!(expected.0.iter().filter(|&&e| e < 1 << 20).count(), 9);
+        assert_eq!(expected.0.iter().filter(|&&e| e == 1 << 20).count(), 1, "one variation");
+        for m in [2, 4, 6] {
+            assert_eq!(decode(m, &compact(m)), expected, "mode {m}");
+        }
+        for m in [1, 3, 5, 7] {
+            assert_eq!(decode(m, &simple(m, &expected)), expected, "mode {m}");
+        }
+    }
+
+    #[test]
+    fn losing_chess_stays_refused() {
+        let rec = record(8, &[0]);
+        let game = GameMoves::parse(Path::new("test.cbg"), &rec).unwrap();
+        assert!(walk(GameRef::new(1), &game, &mut Log::default()).is_err());
+    }
 }

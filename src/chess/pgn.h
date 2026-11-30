@@ -41,6 +41,11 @@ std::string nagSymbol(int nag);
 std::string withoutCommands(const std::string& comment);
 // Time spent on the move, in seconds, read from "[%emt h:mm:ss]" (or "m:ss", or seconds); -1 if there is none.
 int elapsedSeconds(const std::string& comment);
+// Argument of the first "[%name …]" command of a comment (without the name or the brackets,
+// trimmed); empty if the comment has no such command. For the ChessBase annotations kept as
+// commands: "crit" (critical position: opening, middlegame, endgame), "weblink" ("address"
+// "caption"), "varcolor" (#RRGGBB, then M and/or L).
+std::string commandArgument(const std::string& comment, const char* name);
 // Carries the profile, then the "[%eval]", over to the moves that have no evaluation; number of moves served.
 int applyEvalProfile(Game& game);
 constexpr int DiagramNag = 220; // "diagram after this move" ($220; "[#]" in a ChessBase comment)
