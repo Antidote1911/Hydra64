@@ -435,13 +435,22 @@ void apply(QApplication& app)
         pal.setColor(QPalette::Disabled, role, TextFaint);
     app.setPalette(pal);
 
+    app.setStyleSheet(styleSheet());
+
+    // Font set after the style sheet, also for the classes to which the platform theme (GTK, KDE...)
+    // gives its own font: setStyleSheet() restores those fonts, and the style sheet then applies them
+    // when the widgets are polished (labels of the dialogs in the system font, 11 pt instead of 12 px).
     QFont f;
     f.setFamilies({QStringLiteral("Inter"), QStringLiteral("Noto Sans"), QStringLiteral("DejaVu Sans")});
     f.setPixelSize(12);
     f.setHintingPreference(QFont::PreferNoHinting);
     app.setFont(f);
-
-    app.setStyleSheet(styleSheet());
+    for (const char* cls : {"QLabel", "QPushButton", "QToolButton", "QCheckBox", "QRadioButton", "QComboBox",
+                            "QAbstractItemView", "QListView", "QTreeView", "QTableView", "QHeaderView", "QMenu",
+                            "QMenuBar", "QMessageBox", "QTipLabel", "QStatusBar", "QGroupBox", "QTabBar",
+                            "QLineEdit", "QTextEdit", "QPlainTextEdit", "QSpinBox", "QToolBar", "QDockWidget",
+                            "QMdiSubWindowTitleBar", "QComboMenuItem", "QComboLineEdit"})
+        app.setFont(f, cls);
 }
 
 } // namespace theme
