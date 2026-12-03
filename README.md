@@ -194,8 +194,8 @@ packed by the same `tools/windows/package.py`.
 The releases carry a disk image, `Hydra64-…-macos-universal.dmg`: open it and drag Hydra64 onto
 the Applications folder. Every program in it is "universal" — it runs on Intel Macs (processor with
 AVX2, for Stockfish) and on Apple silicon — and the application contains Stockfish, Shuffle, Qt and
-the bundled databases. The oldest macOS it runs on is the one of the Qt of the build (Qt 6.12; the
-release workflow reads it in Qt's libraries, prints it and writes it into the application).
+the bundled databases. It needs macOS 14.4 or later: the oldest macOS the Qt of the build runs on
+(Qt 6.12; the release workflow reads it in Qt's libraries, prints it and writes it into the application).
 
 The application is not signed with an Apple developer certificate (ad hoc signature only), so
 macOS refuses it at the first launch. Once is enough:
