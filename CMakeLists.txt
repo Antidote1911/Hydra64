@@ -260,21 +260,56 @@ find_program(CARGO cargo)
 # Cross-compilation to Windows (cmake/mingw-w64.cmake): cargo targets the same platform, its outputs
 # are in a subfolder named after it and the programs carry ".exe". Built on Windows (MSYS2, see
 # .github/workflows/release.yml), MSYS2's cargo targets that platform by itself.
-set(CARGO_TARGET_ARGS)
-set(CARGO_OUT_SUBDIR "release")
+# macOS with CMAKE_OSX_ARCHITECTURES (the universal release: "x86_64;arm64"): one cargo build per
+# architecture, joined by lipo into one file, like what the compiler does for the C++ programs.
+set(CARGO_TARGETS) # empty: the platform of the machine
 if(WIN32 AND CMAKE_CROSSCOMPILING)
-    set(CARGO_TARGET_ARGS --target x86_64-pc-windows-gnu)
-    set(CARGO_OUT_SUBDIR "x86_64-pc-windows-gnu/release")
+    set(CARGO_TARGETS x86_64-pc-windows-gnu)
+elseif(APPLE)
+    foreach(arch IN LISTS CMAKE_OSX_ARCHITECTURES)
+        if(arch STREQUAL "arm64")
+            list(APPEND CARGO_TARGETS aarch64-apple-darwin)
+        elseif(arch STREQUAL "x86_64")
+            list(APPEND CARGO_TARGETS x86_64-apple-darwin)
+        else()
+            message(FATAL_ERROR "CMAKE_OSX_ARCHITECTURES : architecture inconnue pour cargo (${arch})")
+        endif()
+    endforeach()
 endif()
+# hydra64_cargo_build(<commands> <files> <target folder> <file produced> <arguments of cargo build>…)
+# <commands>: the "COMMAND cargo build…" of every platform; <files>: what they produce, one per platform.
+function(hydra64_cargo_build out_commands out_files target_dir file)
+    set(commands)
+    set(files)
+    if(NOT CARGO_TARGETS)
+        list(APPEND commands COMMAND ${CARGO} build --release --quiet ${ARGN} --target-dir ${target_dir})
+        list(APPEND files ${target_dir}/release/${file})
+    endif()
+    foreach(target IN LISTS CARGO_TARGETS)
+        list(APPEND commands COMMAND ${CARGO} build --release --quiet ${ARGN} --target ${target} --target-dir ${target_dir})
+        list(APPEND files ${target_dir}/${target}/release/${file})
+    endforeach()
+    set(${out_commands} "${commands}" PARENT_SCOPE)
+    set(${out_files} "${files}" PARENT_SCOPE)
+endfunction()
 if(CARGO)
     set(SHUFFLE_DIR ${CMAKE_SOURCE_DIR}/engines/shuffle)
     set(SHUFFLE_TARGET_DIR ${CMAKE_BINARY_DIR}/shuffle-target)
     # "shuffle_engine" and not "shuffle": with Ninja, a target cannot bear the name of the file it
     # produces in the build folder (Linux: build/shuffle).
+    set(SHUFFLE_OUT ${CMAKE_BINARY_DIR}/shuffle${CMAKE_EXECUTABLE_SUFFIX})
+    hydra64_cargo_build(SHUFFLE_BUILD SHUFFLE_BUILT ${SHUFFLE_TARGET_DIR} shuffle${CMAKE_EXECUTABLE_SUFFIX}
+        --manifest-path ${SHUFFLE_DIR}/Cargo.toml)
+    list(LENGTH SHUFFLE_BUILT SHUFFLE_BUILT_COUNT)
+    if(SHUFFLE_BUILT_COUNT GREATER 1)
+        set(SHUFFLE_PLACE lipo -create -output ${SHUFFLE_OUT} ${SHUFFLE_BUILT})
+    else()
+        set(SHUFFLE_PLACE ${CMAKE_COMMAND} -E copy_if_different ${SHUFFLE_BUILT} ${SHUFFLE_OUT})
+    endif()
     add_custom_target(shuffle_engine ALL
-        COMMAND ${CARGO} build --release --quiet ${CARGO_TARGET_ARGS} --manifest-path ${SHUFFLE_DIR}/Cargo.toml --target-dir ${SHUFFLE_TARGET_DIR}
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SHUFFLE_TARGET_DIR}/${CARGO_OUT_SUBDIR}/shuffle${CMAKE_EXECUTABLE_SUFFIX} ${CMAKE_BINARY_DIR}/shuffle${CMAKE_EXECUTABLE_SUFFIX}
-        BYPRODUCTS ${CMAKE_BINARY_DIR}/shuffle${CMAKE_EXECUTABLE_SUFFIX}
+        ${SHUFFLE_BUILD}
+        COMMAND ${SHUFFLE_PLACE}
+        BYPRODUCTS ${SHUFFLE_OUT}
         COMMENT "Compilation du moteur Shuffle (cargo)"
         VERBATIM)
     add_dependencies(hydra64 shuffle_engine)
@@ -291,12 +326,22 @@ option(HYDRA64_CHESSBASE "Lire les bases ChessBase (nécessite cargo)" ON)
 if(CARGO AND HYDRA64_CHESSBASE)
     set(CBBRIDGE_DIR ${CMAKE_SOURCE_DIR}/src/chessbase/bridge)
     set(CBBRIDGE_TARGET_DIR ${CMAKE_BINARY_DIR}/cbbridge-target)
-    set(CBBRIDGE_LIB ${CBBRIDGE_TARGET_DIR}/${CARGO_OUT_SUBDIR}/libcbbridge.a)
+    hydra64_cargo_build(CBBRIDGE_BUILD CBBRIDGE_BUILT ${CBBRIDGE_TARGET_DIR} libcbbridge.a
+        --locked --manifest-path ${CBBRIDGE_DIR}/Cargo.toml)
+    list(LENGTH CBBRIDGE_BUILT CBBRIDGE_BUILT_COUNT)
+    if(CBBRIDGE_BUILT_COUNT GREATER 1)
+        set(CBBRIDGE_LIB ${CBBRIDGE_TARGET_DIR}/libcbbridge.a) # the libraries of the platforms, joined
+        set(CBBRIDGE_JOIN COMMAND lipo -create -output ${CBBRIDGE_LIB} ${CBBRIDGE_BUILT})
+    else()
+        set(CBBRIDGE_LIB ${CBBRIDGE_BUILT}) # used where cargo writes it
+        set(CBBRIDGE_JOIN)
+    endif()
     # Sources of the bridge and of the modified copy of cbvault (src/chessbase/bridge/vendor/cbvault/HYDRA64.md).
     file(GLOB_RECURSE CBBRIDGE_SOURCES CONFIGURE_DEPENDS ${CBBRIDGE_DIR}/src/*.rs ${CBBRIDGE_DIR}/vendor/*.rs ${CBBRIDGE_DIR}/vendor/*.toml)
     add_custom_command(
         OUTPUT ${CBBRIDGE_LIB}
-        COMMAND ${CARGO} build --release --quiet --locked ${CARGO_TARGET_ARGS} --manifest-path ${CBBRIDGE_DIR}/Cargo.toml --target-dir ${CBBRIDGE_TARGET_DIR}
+        ${CBBRIDGE_BUILD}
+        ${CBBRIDGE_JOIN}
         DEPENDS ${CBBRIDGE_SOURCES} ${CBBRIDGE_DIR}/Cargo.toml ${CBBRIDGE_DIR}/Cargo.lock
         COMMENT "Compilation du pont ChessBase (cargo, cbvault)"
         VERBATIM)

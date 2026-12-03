@@ -1,9 +1,9 @@
-# Builds Hydra64 for Windows and Linux and publishes both in a GitHub release.
+# Builds Hydra64 for Windows, Linux and macOS and publishes them in a GitHub release.
 #
 #   git tag v1.0.0 && git push origin v1.0.0    builds, then creates the release "v1.0.0" with
 #                                               the Windows installer and archive, the Linux
-#                                               AppImage, their checksums (SHA256SUMS) and the
-#                                               notes of .github/release-notes.md
+#                                               AppImage, the macOS disk image, their checksums
+#                                               (SHA256SUMS) and the notes of .github/release-notes.md
 #   "Run workflow" button (Actions tab)         builds only: the files are kept as
 #                                               artifacts of the run, no release is created
 #   the same with "release" filled in (v1.0.0)  builds the branch, names the files after that
@@ -16,6 +16,9 @@
 # Linux: built on Ubuntu 24.04 with the official Qt, packed as an AppImage (glibc 2.39 or later);
 # the same folder also makes the .tar.gz archive and the Debian package (program in /opt/hydra64).
 # Flatpak: built from packaging/flatpak/, on the KDE runtime.
+# macOS: built on an Apple silicon machine with the official Qt, every program for both Intel and
+# Apple silicon ("universal"), gathered in Hydra64.app inside a disk image (.dmg). Signed ad hoc
+# only (no Apple developer account): macOS asks for a confirmation at the first launch.
 name: Release
 
 on:
@@ -36,7 +39,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  QT_VERSION: '6.12.0' # Linux build; the Windows build takes the version MSYS2 offers
+  QT_VERSION: '6.12.0' # Linux and macOS builds; the Windows build takes the version MSYS2 offers
   LABEL: ${{ inputs.release || github.ref_name }} # in the names of the files: the tag, or the branch
 
 jobs:
@@ -304,10 +307,130 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  macos:
+    name: macOS (universal)
+    runs-on: macos-15 # Apple silicon; the Intel half is cross-compiled
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          command -v ninja >/dev/null || brew install ninja
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: mac
+          target: desktop
+          cache: true
+
+      - name: Take the oldest macOS this Qt runs on
+        # Written in Qt's libraries; the C++ programs, the Rust ones and Stockfish are built for
+        # the same one (MACOSX_DEPLOYMENT_TARGET), and Info.plist announces it.
+        run: |
+          lipo "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" -verify_arch x86_64 arm64
+          oldest=$(otool -l "$QT_ROOT_DIR/lib/QtCore.framework/QtCore" | awk '$1 == "minos" { print $2; exit }')
+          [[ -n $oldest ]] || { echo "no minimum macOS version found in QtCore" >&2; exit 1; }
+          echo "Qt $QT_VERSION: macOS $oldest or later"
+          echo "MACOSX_DEPLOYMENT_TARGET=$oldest" >> "$GITHUB_ENV"
+
+      - name: Build
+        # Stockfish apart (next step): its Makefile builds one architecture at a time.
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHYDRA64_TESTS=OFF \
+              -DBUNDLE_STOCKFISH=OFF "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64"
+          cmake --build build --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Build Stockfish
+        # The version of CMakeLists.txt, from the official sources, once per architecture, both
+        # joined in one file. Intel: x86-64-avx2, as on Windows and Linux.
+        run: |
+          tag=$(sed -n 's/^set(STOCKFISH_TAG "\([^"]*\)".*/\1/p' CMakeLists.txt)
+          git clone --depth 1 --branch "$tag" https://github.com/official-stockfish/Stockfish.git stockfish-src
+          for arch in apple-silicon x86-64-avx2; do
+              make -C stockfish-src/src -j"$(sysctl -n hw.ncpu)" build ARCH=$arch COMP=clang
+              mv stockfish-src/src/stockfish "stockfish-$arch"
+              make -C stockfish-src/src objclean
+          done
+          lipo -create -output build/stockfish stockfish-apple-silicon stockfish-x86-64-avx2
+
+      - name: Pack the application and the disk image
+        # Hydra64.app/Contents/MacOS      the programs and the engines, where Hydra64 looks for them
+        #                    /Resources   the bundled databases, the icon, Qt's translations, the licences
+        #                    /Frameworks, /PlugIns   Qt, brought by macdeployqt
+        # The disk image holds the application and a link to /Applications to drag it onto.
+        run: |
+          version=${LABEL#v}
+          [[ $LABEL == v* ]] || version=$(sed -n 's/^project(Hydra64 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          app=dmg/Hydra64.app
+          mkdir -p $app/Contents/MacOS $app/Contents/Resources/translations $app/Contents/Resources/licenses
+          cp build/hydra64 build/hydra64-convert build/stockfish build/shuffle $app/Contents/MacOS/
+          cp -R build/databases $app/Contents/Resources/databases
+          cp resources/macos/hydra64.icns $app/Contents/Resources/
+          cp LICENSE THIRD-PARTY.md $app/Contents/Resources/licenses/
+          cp -R licenses $app/Contents/Resources/licenses/licenses
+          sed -e "s/{VERSION}/$version/g" -e "s/{MACOS}/$MACOSX_DEPLOYMENT_TARGET/g" packaging/macos/Info.plist > $app/Contents/Info.plist
+          plutil -lint $app/Contents/Info.plist
+
+          "$QT_ROOT_DIR/bin/macdeployqt" $app -executable=$app/Contents/MacOS/hydra64-convert
+          # Qt's own texts (standard dialogs), which macdeployqt leaves out; paths from Contents/
+          cp "$QT_ROOT_DIR/translations/qtbase_fr.qm" "$QT_ROOT_DIR/translations/qtbase_en.qm" $app/Contents/Resources/translations/
+          printf '%s\n' '[Paths]' 'Plugins = PlugIns' 'Translations = Resources/translations' > $app/Contents/Resources/qt.conf
+
+          # Ad hoc signature, last: Apple silicon runs no unsigned program, and every file is sealed
+          codesign --force --deep --sign - $app
+          codesign --verify --deep --strict $app
+
+          ln -s /Applications dmg/Applications
+          image="Hydra64-${LABEL//\//-}-macos-universal.dmg"
+          for attempt in 1 2 3 4 5; do # "hdiutil: create failed - Resource busy" now and then on these machines
+              hdiutil create -volname Hydra64 -srcfolder dmg -ov -format UDZO "$image" && break
+              sleep 10
+          done
+          test -f "$image"
+
+      - name: Check the disk image
+        # From the mounted image, as a user would: both architectures in every program, the
+        # signature, the programs start — the Intel half too, through Rosetta when it is installed
+        # (not Stockfish: Rosetta does not always know AVX2).
+        timeout-minutes: 5
+        run: |
+          hdiutil attach Hydra64-*-macos-universal.dmg -nobrowse -readonly -mountpoint "$PWD/mounted"
+          app=mounted/Hydra64.app
+          for program in hydra64 hydra64-convert stockfish shuffle; do
+              lipo $app/Contents/MacOS/$program -verify_arch x86_64 arm64 || { echo "$program is not universal" >&2; exit 1; }
+          done
+          lipo $app/Contents/Frameworks/QtCore.framework/QtCore -verify_arch x86_64 arm64
+          test -f $app/Contents/Resources/databases/games/Masters_1000.hy64
+          codesign --verify --deep --strict $app
+          $app/Contents/MacOS/hydra64 --version
+          usage=$($app/Contents/MacOS/hydra64-convert 2>&1 || true) # no argument: its usage, and an error code
+          grep -F 'hydra64-convert <source>' <<< "$usage"
+          echo quit | $app/Contents/MacOS/stockfish
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              arch -x86_64 $app/Contents/MacOS/hydra64 --version
+          else
+              echo "Rosetta is not installed: the Intel half is not started"
+          fi
+          hdiutil detach "$PWD/mounted"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Hydra64-*-macos-universal.dmg
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/') || inputs.release != ''
-    needs: [windows, linux, flatpak]
+    needs: [windows, linux, flatpak, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

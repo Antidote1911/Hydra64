@@ -123,7 +123,7 @@ td .ext { font-family: var(--mono); font-size: 13px; color: var(--accent); }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
 
 /* ---- Download ---- */
-.downloads { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.downloads { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
 .dl { display: flex; flex-direction: column; }
 .dl .os { font-size: 22px; font-weight: 800; color: var(--bright); }
 .dl .file { font-family: var(--mono); font-size: 12.5px; color: var(--text-faint); margin: 2px 0 12px; word-break: break-all; }
@@ -156,6 +156,7 @@ dialog#zoom img { max-width: 96vw; max-height: 94vh; border-radius: 8px; border:
 
 @media (max-width: 980px) {
   .cards, .links { grid-template-columns: 1fr 1fr; }
+  .downloads { grid-template-columns: 1fr; }
   .tour, .tour.flip { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .tour.flip .tour-text { order: 0; }
   .figures .wrap { grid-template-columns: 1fr 1fr; }

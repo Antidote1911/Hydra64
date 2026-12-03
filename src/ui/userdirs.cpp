@@ -35,6 +35,11 @@ QString defaultDir(Kind kind)
 // Bundled databases: next to the executable (distributed archive, build folder), otherwise the sources.
 QString shippedDatabases()
 {
+#ifdef Q_OS_MACOS
+    // Application bundle: Hydra64.app/Contents/Resources/databases (Contents/MacOS holds programs only)
+    const QString bundled = QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../Resources/databases"));
+    if (QDir(bundled).exists()) return bundled;
+#endif
     const QString beside = QCoreApplication::applicationDirPath() + QStringLiteral("/databases");
     if (QDir(beside).exists()) return beside;
 #ifdef HYDRA64_DATABASES_DIR

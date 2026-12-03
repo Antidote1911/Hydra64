@@ -3,6 +3,7 @@
   resources/hydra64.svg            square icon (application, Linux menu entry)
   resources/hydra64-logo.svg       full logo with the HYDRA64 wordmark
   resources/windows/hydra64.ico    Windows icon (16 to 256 px), needs rsvg-convert and Pillow
+  resources/macos/hydra64.icns     macOS icon (16 to 1024 px), the same way
 Only plain shapes and gradients (no filter, no font): Qt's SVG renderer draws it as it is.
 Run again after a change: python3 tools/logo/make_logo.py"""
 import io
@@ -283,6 +284,22 @@ def main():
         imgs[-1].save(os.path.join(res, "windows", "hydra64.ico"), format="ICO", append_images=imgs[:-1], sizes=[(s, s) for s in sizes])
     except (ImportError, OSError, subprocess.CalledProcessError) as e:
         print(f"hydra64.ico not written: {e}", file=sys.stderr)
+    try:
+        from PIL import Image
+
+        def mac(size):
+            # macOS icons leave a margin around the shape: 824 of the 1024 points of the canvas
+            inner = round(size * 824 / 1024)
+            img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            shape = Image.open(io.BytesIO(png(files["hydra64-small.svg" if size < 48 else "hydra64.svg"], inner))).convert("RGBA")
+            img.paste(shape, ((size - inner) // 2, (size - inner) // 2))
+            return img
+
+        imgs = [mac(s) for s in (16, 32, 64, 128, 256, 512, 1024)]
+        os.makedirs(os.path.join(res, "macos"), exist_ok=True)
+        imgs[-1].save(os.path.join(res, "macos", "hydra64.icns"), format="ICNS", append_images=imgs[:-1])
+    except (ImportError, OSError, subprocess.CalledProcessError) as e:
+        print(f"hydra64.icns not written: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

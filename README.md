@@ -1,6 +1,6 @@
 # Hydra64
 
-**A chess workbench for Linux and Windows: databases, analysis, play and engine tournaments in one
+**A chess workbench for Linux, Windows and macOS: databases, analysis, play and engine tournaments in one
 dark, dockable interface.** C++20 / Qt 6, free software (GPL-3).
 
 **Website: <https://antidote1911.github.io/Hydra64/>** — tour, downloads, manual.
@@ -11,7 +11,7 @@ dark, dockable interface.** C++20 / Qt 6, free software (GPL-3).
 [![Release](https://github.com/Antidote1911/Hydra64/actions/workflows/release.yml/badge.svg)](https://github.com/Antidote1911/Hydra64/actions/workflows/release.yml)
 [![Latest release](https://img.shields.io/github/v/release/Antidote1911/Hydra64)](https://github.com/Antidote1911/Hydra64/releases/latest)
 [![Licence: GPL-3.0](https://img.shields.io/badge/licence-GPL--3.0-blue)](LICENSE)
-![Platforms: Linux, Windows](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey)
+![Platforms: Linux, Windows, macOS](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 ![Qt 6](https://img.shields.io/badge/Qt-6-41CD52)
 
@@ -95,6 +95,7 @@ bundle, all built by `.github/workflows/release.yml`; the recipes are in `packag
       linux/                menu entry and AppStream description, shared by all
       debian/control        the Debian package (the AppImage's folder in /opt/hydra64)
       flatpak/              manifest of the Flatpak (KDE runtime)
+      macos/Info.plist      description of Hydra64.app (see "macOS version" below)
       aur/hydra64-bin/      Arch Linux (AUR): the AppImage of a release, unpacked
       aur/hydra64/          Arch Linux (AUR): built from the sources, with the system's Qt and Stockfish
       aur/publish.sh        brings both AUR packages to a published release and pushes them
@@ -187,6 +188,38 @@ Differences from Linux: no endgame tablebases in ISO images (FUSE); no tests. Wi
 The archives of the GitHub releases (`.github/workflows/release.yml`, run by pushing a `v*` tag)
 are built on a Windows machine instead, with MSYS2 "ucrt64" — its MinGW, its Qt, its Rust — and
 packed by the same `tools/windows/package.py`.
+
+### macOS version
+
+The releases carry a disk image, `Hydra64-…-macos-universal.dmg`: open it and drag Hydra64 onto
+the Applications folder. Every program in it is "universal" — it runs on Intel Macs (processor with
+AVX2, for Stockfish) and on Apple silicon — and the application contains Stockfish, Shuffle, Qt and
+the bundled databases. The oldest macOS it runs on is the one of the Qt of the build (Qt 6.12; the
+release workflow reads it in Qt's libraries, prints it and writes it into the application).
+
+The application is not signed with an Apple developer certificate (ad hoc signature only), so
+macOS refuses it at the first launch. Once is enough:
+
+- macOS 15 and later: open Hydra64, close the warning, then System Settings → Privacy & Security →
+  "Open Anyway";
+- before macOS 15: right-click the application → Open → Open;
+- or, in a terminal: `xattr -dr com.apple.quarantine /Applications/Hydra64.app`.
+
+How it is done (`macos` job of `.github/workflows/release.yml`, on an Apple silicon machine with the
+official Qt, itself universal): CMake builds the C++ programs for both architectures at once
+(`-DCMAKE_OSX_ARCHITECTURES="x86_64;arm64"`); with that option, `CMakeLists.txt` runs cargo once
+per architecture for Shuffle and the ChessBase bridge and joins the results with `lipo`; Stockfish
+is built twice by its own Makefile (`apple-silicon`, `x86-64-avx2`) and joined the same way.
+The workflow then assembles `Hydra64.app` (description: `packaging/macos/Info.plist`, icon:
+`resources/macos/hydra64.icns`, drawn by `tools/logo/make_logo.py`): programs and engines in
+`Contents/MacOS`, bundled databases in `Contents/Resources/databases` — where Hydra64 looks for
+them on macOS —, Qt brought by `macdeployqt`. Before publishing, the image is mounted and the
+programs are started from it, the Intel half through Rosetta.
+
+Differences from Linux: no endgame tablebases in ISO images (FUSE); `hydra64-convert` is inside the
+application (`/Applications/Hydra64.app/Contents/MacOS/hydra64-convert`). On a Mac, `cmake` builds
+the programs side by side in the build folder as on Linux (Xcode's tools, Qt 6, Rust); `build.sh`
+and `run.sh` are written for Linux.
 
 The **Qt Advanced Docking System** (v5.1.1, LGPL 2.1) is downloaded by CMake (`FetchContent`) at
 the first `./build.sh` (Internet connection needed only once), then built as a static library with

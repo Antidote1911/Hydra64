@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Description of Hydra64.app, the macOS application of the releases (.github/workflows/release.yml
+     fills in {VERSION} and {MACOS}, the oldest macOS the Qt of the build runs on). -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Hydra64</string>
+    <key>CFBundleDisplayName</key>
+    <string>Hydra64</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.antidote1911.hydra64</string>
+    <key>CFBundleExecutable</key>
+    <string>hydra64</string>
+    <key>CFBundleIconFile</key>
+    <string>hydra64</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>{VERSION}</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>fr</string>
+    </array>
+    <key>LSMinimumSystemVersion</key>
+    <string>{MACOS}</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.board-games</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>GNU General Public License, version 3</string>
+</dict>
+</plist>
