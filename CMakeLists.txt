@@ -85,14 +85,18 @@ set(QT_VERSION_MAJOR 6)
 set(BUILD_STATIC ON CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+# Re-run the fixes on build trees where ADS is already downloaded
+set(qtads_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-qtads.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qtads_patch}")
+file(SHA256 "${qtads_patch}" qtads_patch_hash)
 FetchContent_Declare(qtads
     GIT_REPOSITORY https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System.git
     GIT_TAG        v5.1.1
     GIT_SHALLOW    TRUE
     SYSTEM
     EXCLUDE_FROM_ALL # built as a dependency only; its headers and library are not installed (CMake 3.28)
-    # Parentless floating windows (orphaned native windows with Qt 6.12): see the script
-    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch-qtads.cmake
+    # Fixes to ADS (parentless floating windows, etc.): see the script
+    PATCH_COMMAND ${CMAKE_COMMAND} -DPATCH_VERSION=${qtads_patch_hash} -P "${qtads_patch}"
 )
 FetchContent_MakeAvailable(qtads)
 target_compile_options(qtadvanceddocking-qt6 PRIVATE -w) # warnings of the dependency hidden
