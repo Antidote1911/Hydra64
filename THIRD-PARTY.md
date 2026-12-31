@@ -34,7 +34,7 @@ uses the system's Stockfish instead.
 | [Qt 6](https://www.qt.io/) (Core, Gui, Widgets, Svg, Network, PrintSupport) | The Qt Company Ltd. and other contributors | LGPL-3.0-only |
 | [Qt Advanced Docking System](https://github.com/githubuser0xFFFF/Qt-Advanced-Docking-System) 5.1.1, with the fix of `cmake/patch-qtads.cmake` | Uwe Kindler | LGPL-2.1-or-later |
 | [Fathom](https://github.com/jdart1/Fathom) (Syzygy tablebase probing), `third_party/fathom` | © 2013-2018 Ronald de Man, © 2015 basil00, © 2016-2025 Jon Dart | MIT |
-| [cbvault](https://github.com/itshak/cbvault) 0.1.7, with `cbvault-format` and `cbvault-chess` (reading of ChessBase databases); modified copies in `src/chessbase/bridge/vendor`, the changes are listed in each `HYDRA64.md` | The cbvault authors (itshak) | MIT |
+| [cbvault](https://github.com/itshak/cbvault) 0.1.7, with `cbvault-format` and `cbvault-chess` (reading of ChessBase databases), partly ported from [oschess-cb-bridge](https://github.com/asavis/oschess-cb-bridge) 1.0.0 and 1.0.3; modified copies in `src/chessbase/bridge/vendor`, the changes are listed in each `HYDRA64.md` | © 2026 cbvault Contributors, © 2026 the oschess-cb-bridge contributors | MIT |
 | [gigachess](https://github.com/itshak/gigachess-rs) 0.1.10 | © 2026 GigaChess Contributors | MIT |
 | [rayon](https://github.com/rayon-rs/rayon) 1.12.0, rayon-core 1.13.0 | © 2010 The Rust Project Developers | MIT OR Apache-2.0, used under MIT |
 | [crossbeam](https://github.com/crossbeam-rs/crossbeam) (deque 0.8.8, epoch 0.9.21, utils 0.8.23) | © 2019 The Crossbeam Project Developers | MIT OR Apache-2.0, used under MIT |
