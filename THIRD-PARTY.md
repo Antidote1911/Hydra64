@@ -56,6 +56,8 @@ Hydra64 itself (GPL-3.0) allow the program to be built again against a modified 
 |---|---|---|
 | Tables of the ChessBase opening book format (`.ctg`), `src/chess/ctg_tables.inc` | [ctgreader](https://github.com/sshivaji/ctgreader), © 2016 Shivkumar Shivaji, itself based on Stephan Vermeire's CTG code for the Brutus engine | MIT |
 | Code tables of the CPS packing of Aquarium / Chess Assistant trees, `src/chess/aquarium_codes.inc` | Extracted from `addonce1.dll` of Aquarium, © ChessOK | Not under a free licence: kept for the sole purpose of reading the files of that program (interoperability) |
+| Move tables of the ChessBase encoding modes 1, 2, 3, 6, 7 and 11, `src/chessbase/bridge/vendor/cbvault-format/src/tables.rs` | Extracted from the executable of ChessBase 13, © ChessBase | Not under a free licence: kept for the sole purpose of reading the files of that program (interoperability) |
+| Move tables of the ChessBase encoding modes 0, 4, 5 and 10, same file | cbvault (above), ported from oschess-cb-bridge; cbvault also credits the `asdfjkl/cbh2pgn` project for move table data | MIT |
 | Random numbers of the Polyglot key, `src/chess/polyglot_random.inc` | Public format of the Polyglot opening books (Fabien Letouzey) | Public |
 | Icons offered for the databases, `src/ui/baseicons.inc` | [Lucide](https://lucide.dev): © 2022 Lucide Contributors; portions © 2013-2022 Cole Bemis, from Feather | ISC (Lucide), MIT (the Feather portions) |
 | ECO codes and opening names, `resources/eco-opening` | [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) | CC0-1.0 |
